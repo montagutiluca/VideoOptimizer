@@ -18,6 +18,10 @@ LEGACY_VIDEO = {"mpeg4", "msmpeg4v1", "msmpeg4v2", "msmpeg4v3", "mpeg2video", "m
 AUDIO_OK = {"aac", "ac3", "eac3", "mp3", "mp2", "mp1", "vorbis", "wmav1", "wmav2", "wmapro",
             "adpcm_ima_wav", "adpcm_ms", "pcm_s16le", "pcm_s24le", "pcm_s16be", "pcm_u8", "pcm_bluray", "pcm_dvd", "dts"}
 AUDIO_NO = {"truehd", "mlp"}
+# Audio che anche i browser riproducono: AC-3, E-AC-3 e DTS nel browser restano muti.
+AUDIO_BROWSER = {"aac", "mp3"}
+ANIME_DIRS = ("cartoni", "anime", "cartoon", "manga")
+FILM_DIRS = {"film", "telefilm", "serie tv"}
 SUB_OK = {"subrip", "srt", "text", "mov_text", "microdvd", "webvtt"}
 SUB_IMAGE = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 SUB_STYLED = {"ass", "ssa"}
@@ -128,6 +132,21 @@ def _bitdepth(s):
 
 def _lang(s):
     return ((s.get("tags") or {}).get("language") or "und").lower()
+
+
+def browser_audio(path, content):
+    """Vero se l'audio deve potersi sentire nel browser: solo per gli anime.
+
+    Decide la prima cartella riconosciuta: Film\\Animazione resta un film e tiene l'audio originale per la TV.
+    """
+    for part in Path(path).parts[:-1]:
+        low = part.lower()
+        names = [n for n in low.split("\\") if n]  # la radice di rete contiene anche il nome della condivisione
+        if any(n in FILM_DIRS for n in names):
+            return False
+        if any(h in n for n in names for h in ANIME_DIRS):
+            return True
+    return content == "animation"
 
 
 def analyze_row(path, library, content, size, probe_json, error):
@@ -305,7 +324,10 @@ def analyze_row(path, library, content, size, probe_json, error):
                                             or i.startswith("HEVC profilo"))]
     tags = {k.upper(): v for k, v in (fmt.get("tags") or {}).items()}
     r["optimized_tag"] = tags.get(OPT_TAG, "")
-    if r["optimized_tag"]:  # file prodotto da VideoOptimizer: non si rielabora
+    mute = browser_audio(path, content) and any(a.get("codec_name") not in AUDIO_BROWSER for a in auds)
+    if r["optimized_tag"] and mute:  # convertito prima di questa regola: si rifa' solo l'audio
+        action = "Solo audio/contenitore (remux)"
+    elif r["optimized_tag"]:  # file prodotto da VideoOptimizer: non si rielabora
         action = "Lasciare: gia' ottimizzato"
     elif video_blocking:
         action = "Ricodificare: incompatibile con la TV"
@@ -315,7 +337,7 @@ def analyze_row(path, library, content, size, probe_json, error):
         action = "Ricodificare: forte risparmio"
     elif pct >= 0.10 and r["saving_bytes"] >= 30 * 1024**2:
         action = "Ricodificare: risparmio medio"
-    elif issues:
+    elif issues or mute:
         action = "Solo audio/contenitore (remux)"
     else:
         action = "Lasciare: gia' efficiente"

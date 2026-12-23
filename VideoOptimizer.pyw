@@ -21,7 +21,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import settings  # noqa: E402  (config.json personale, creato da config.example.json)

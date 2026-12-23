@@ -15,6 +15,7 @@ Built for people who keep their videos on a NAS and watch them on a TV through d
 - **Analysis** of a folder or of the whole archive: TV compatibility, estimated saving and a recommended action for every file.
 - **Conversion from A to B** with parallel encodes (up to 4 NVENC + 1 Quick Sync) and GPU decoding. The source folder is only read.
 - **Measured quality**: 3 clips per file and a binary search on the quality parameter with VMAF. If encoding doesn't save at least 10%, the file is only remuxed to MKV.
+- **Browser-friendly audio for anime**: in anime and cartoon folders AC-3, E-AC-3 and DTS become stereo AAC, because browsers play them silently. Movies and TV series keep the original audio.
 - **Verification** of the output (readable, same duration) and **replacement of the originals**, which go to the Recycle Bin.
 - **Archive**: incremental library scan, HTML report, Excel list of low-resolution videos worth replacing.
 - **Conversion log** (space saved, time, results) that opens in Excel.

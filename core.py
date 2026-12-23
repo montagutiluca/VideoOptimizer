@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import settings
+from analyze import AUDIO_BROWSER
 from percorsi import messaggio, temporaneo
 
 ROOT = Path(__file__).resolve().parent
@@ -335,14 +336,18 @@ def gpu_decodable(v):
     return True
 
 
-def _audio_sub_args(streams):
+def _audio_sub_args(streams, for_browser=False):
+    """for_browser: tutto cio' che un browser non legge diventa AAC stereo."""
     args, notes = [], []
     for i, a in enumerate(s for s in streams if s["codec_type"] == "audio"):
         c = a.get("codec_name", "")
         ch = int(a.get("channels") or 2)
-        if c in AUDIO_COPY:
+        if c in (AUDIO_BROWSER if for_browser else AUDIO_COPY):
             args += [f"-c:a:{i}", "copy"]
             notes.append(f"{c} copiato")
+        elif for_browser:
+            args += [f"-c:a:{i}", "aac", f"-ac:a:{i}", str(min(ch, 2)), f"-b:a:{i}", "192k"]
+            notes.append(f"{c} -> AAC 192k" + (" stereo" if ch > 2 else ""))
         elif ch > 2:
             args += [f"-c:a:{i}", "eac3", f"-b:a:{i}", "640k"]
             notes.append(f"{c} -> E-AC-3 640k")
@@ -359,7 +364,8 @@ def _maps(vidx):
             "-map_metadata", "0", "-map_chapters", "0"]
 
 
-def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc="nvenc", anime=False):
+def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc="nvenc", anime=False,
+                for_browser=False):
     """Codifica completa in MKV (NVENC, Quick Sync o x265). Scrive su un file .part e lo rinomina solo a fine lavoro.
 
     Con NVENC, se il formato lo permette, decodifica e conversione restano sulla GPU (NVDEC + filtri CUDA):
@@ -368,7 +374,7 @@ def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc
     """
     v = main_video(info)
     dur = float(info["format"].get("duration") or 0)
-    a_args, notes = _audio_sub_args(info["streams"])
+    a_args, notes = _audio_sub_args(info["streams"], for_browser)
     part = temporaneo(dst, ".part.mkv")
     color = []
     for k, flag in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc"), ("color_space", "-colorspace")):
@@ -401,11 +407,11 @@ def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc
     raise RuntimeError(f"codifica fallita (exit {code}), vedi {log}")
 
 
-def remux(src, dst, info, log, on_progress=None, abort=None):
+def remux(src, dst, info, log, on_progress=None, abort=None, for_browser=False):
     """Copia le tracce in un MKV senza ricodificare il video (audio incompatibile convertito)."""
     v = main_video(info)
     dur = float(info["format"].get("duration") or 0)
-    a_args, notes = _audio_sub_args(info["streams"])
+    a_args, notes = _audio_sub_args(info["streams"], for_browser)
     part = temporaneo(dst, ".part.mkv")
     args = _base_input(src) + _maps(v["index"]) + ["-c:v", "copy"] + a_args + opt_tag("remux") + \
         ["-c:t", "copy", "-max_muxing_queue_size", "4096", "-f", "matroska", str(part)]

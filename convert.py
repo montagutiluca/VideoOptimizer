@@ -26,7 +26,7 @@ from pathlib import Path
 
 import core
 import registro
-from analyze import analyze_row
+from analyze import analyze_row, browser_audio
 from percorsi import esteso, messaggio, normale, temporaneo
 
 ENC_LABEL = {"nvenc": "NVENC", "qsv": "Quick Sync", "x265": "x265"}
@@ -171,6 +171,7 @@ def main():
                 r = analyze_row(normale(p), "", content, p.stat().st_size, json.dumps(info), None)
                 f["detail"] = f"{r.get('vcodec')} {r.get('res')} · {r.get('video_kbps')} kbps"
                 encoded = False
+                for_browser = browser_audio(normale(p), content)
                 if r["action"].startswith("Lasciare") and p.suffix.lower() == ".mkv":
                     # gia' MKV ed efficiente (o gia' prodotto da VideoOptimizer): nessun file in uscita
                     f.update(action="nessuna modifica (già a posto)", state="completato", out_size=None)
@@ -194,7 +195,8 @@ def main():
 
                     def prog(frac, enc_fps):
                         cur(f"codifica {label} q {q} · {enc_fps:.0f} fps", 0.2 + 0.75 * frac)
-                    core.full_encode(p, out, info, q, deint, log, prog, abort, enc=enc, anime=anime)
+                    core.full_encode(p, out, info, q, deint, log, prog, abort, enc=enc, anime=anime,
+                                     for_browser=for_browser)
                     core.verify_output(out, info)
                     new = out.stat().st_size
                     if new <= p.stat().st_size * (1 - a.min_saving):
@@ -220,7 +222,7 @@ def main():
                         f.update(action="copiato", log_op="copia")
                     else:
                         cur("remux in MKV", 0.5)
-                        core.remux(p, out, info, log, lambda fr, _: cur("remux in MKV", fr), abort)
+                        core.remux(p, out, info, log, lambda fr, _: cur("remux in MKV", fr), abort, for_browser)
                         core.verify_output(out, info)
                         f.update(action="remux in MKV", log_op="remux")
                 f["out_size"] = out.stat().st_size if out.exists() else None
