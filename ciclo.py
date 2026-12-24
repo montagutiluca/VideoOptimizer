@@ -19,6 +19,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 import core
+import qualita
 import registro
 import sottotitoli
 from analyze import REGOLE, analyze_row, non_pronto
@@ -106,6 +107,7 @@ def verifica_destinazione(an, dst, conv_status=None, progress=None):
     dst_txt = str(Path(dst).resolve())
     dst = esteso(dst_txt)
     conv = {f["name"]: f for f in (conv_status or {}).get("files", [])}
+    stessa = normale((conv_status or {}).get("dst") or "").casefold() == normale(dst_txt).casefold()
     errors = ok = 0
     for i, f in enumerate(an["files"], 1):
         if progress:
@@ -127,6 +129,8 @@ def verifica_destinazione(an, dst, conv_status=None, progress=None):
                 f["out_check"] = "non ancora convertito"
             continue
         try:
+            if stessa and c.get("state") == "errore":  # per esempio il punteggio non si e' potuto salvare
+                raise RuntimeError(c.get("detail") or "conversione fallita")
             info = core.probe(out)
             v = core.main_video(info)
             d_out = float(info["format"].get("duration") or 0)
@@ -195,8 +199,23 @@ def _copia(srcf, dstf, on_bytes):
     shutil.copystat(srcf, dstf)
 
 
+def _pronti(an):
+    """File verificati: (pronti da sostituire, con un avviso sulla qualita' non ancora accettato)."""
+    ok, avviso = [], []
+    files = [f for f in an.get("files", []) if f.get("out_check") == "ok" and not f.get("replaced")]
+    voti = qualita.carica() if files else {}
+    for f in files:
+        ferma = qualita.bloccata(Path(an["dst"]) / f["out_rel"], voti, f["out_size"])
+        (avviso if ferma else ok).append(f)
+    return ok, avviso
+
+
 def da_sostituire(an):
-    return [f for f in an.get("files", []) if f.get("out_check") == "ok" and not f.get("replaced")]
+    return _pronti(an)[0]
+
+
+def con_avviso(an):
+    return _pronti(an)[1]
 
 
 def sostituisci(an, progress=None):
@@ -213,6 +232,10 @@ def sostituisci(an, progress=None):
         try:
             if not orig.is_file() or orig.stat().st_size != f["size"]:
                 raise RuntimeError("l'originale è cambiato o sparito dopo l'analisi: non toccato")
+            if out.stat().st_size != f["out_size"]:
+                raise RuntimeError("il file convertito è cambiato dopo la verifica: verifica di nuovo")
+            if qualita.bloccata(out):
+                raise RuntimeError("ha un avviso sulla qualità da controllare")
             if target != orig and target.exists():
                 raise RuntimeError(f"esiste già {target.name}: non sovrascritto")
 
@@ -225,11 +248,14 @@ def sostituisci(an, progress=None):
                 raise RuntimeError("copia incompleta")
             cestina(orig)
             os.replace(tmp, target)
+            voto = qualita.voce(out, peso=f["out_size"]) or {}
             out.unlink()
+            qualita.togli(out)
             f.update(replaced=True, out_check="sostituito", new_rel=str(target.relative_to(src)))
             replaced += 1
             registro.scrivi("sostituzione nell'archivio", orig, target, "sostituito", f["size"], f["out_size"],
-                            time.time() - t0, durata=f.get("duration"), note="originale nel Cestino")
+                            time.time() - t0, durata=f.get("duration"), note="originale nel Cestino",
+                            vmaf=voto.get("media"), scena=voto.get("peggiore"))
         except Exception as e:
             Path(tmp).unlink(missing_ok=True)
             f["out_check"] = f"errore sostituzione: {messaggio(e)}"[:200]

@@ -21,7 +21,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import settings  # noqa: E402  (config.json personale, creato da config.example.json)
@@ -816,7 +816,7 @@ def key_of(choices, shown):
 class ConvertTab(ttk.Frame):
     NAME = "convert"
     STEP_NAMES = ("Analizza origine", "Converti", "Verifica destinazione", "Sostituisci originali")
-    COLS = ("#", "File", "Browser", "Analisi", "Stima", "Esito", "Encoder", "Originale", "Nuovo", "Risparmio", "Verifica", "Note")
+    COLS = ("#", "File", "Browser", "Analisi", "Stima", "Esito", "Encoder", "Originale", "Nuovo", "Risparmio", "Qualità", "Verifica", "Note")
 
     def __init__(self, master, app, settings):
         super().__init__(master, padding=(14, 12))
@@ -840,7 +840,7 @@ class ConvertTab(ttk.Frame):
 
         self.recursive = tk.BooleanVar(value=settings.get("recursive", True))
         self.extras = tk.BooleanVar(value=settings.get("extras", True))
-        self.fullvmaf = tk.BooleanVar(value=settings.get("fullvmaf", False))
+        self.controllo = tk.BooleanVar(value=settings.get("controllo", True))
         self.efficient = tk.StringVar(value=label_of(EFFICIENT_CHOICES, key_of(EFFICIENT_CHOICES, settings.get("efficient", ""))))
         self.content = tk.StringVar(value=label_of(CONTENT_CHOICES, key_of(CONTENT_CHOICES, settings.get("content", ""))))
         self.target = tk.StringVar(value=settings.get("target", "95"))
@@ -864,7 +864,7 @@ class ConvertTab(ttk.Frame):
         checks.grid(row=0, column=0, columnspan=6, sticky="w")
         for text, var in (("Includi sottocartelle", self.recursive), ("Copia sottotitoli esterni e locandine", self.extras),
                           ("Usa anche la GPU Intel (Quick Sync)", self.qsv),
-                          ("Verifica VMAF sul file intero (più lento)", self.fullvmaf)):
+                          ("Controllo completo della qualità", self.controllo)):
             ttk.Checkbutton(checks, text=tr(text), variable=var, style="Card.TCheckbutton").pack(side="left", padx=(0, 18))
         for k, (lbl, w) in enumerate((
                 ("Qualità minima (VMAF)", ttk.Spinbox(self.adv, from_=90, to=99, increment=0.5, textvariable=self.target, width=6)),
@@ -888,6 +888,8 @@ class ConvertTab(ttk.Frame):
         self.b_dst.pack(side="left", padx=(8, 0))
         self.b_sub = ttk.Button(bar, command=self.subtitles)  # compare se l'analisi trova sottotitoli senza lingua
         self._sub_key = None
+        self.b_qual = ttk.Button(bar, command=self.quality)  # compare se ci sono file con un avviso
+        self._voti_key, self._voti, self._avvisi, self._avvisi_shown = None, {}, 0, 0
         self.b_replace = ttk.Button(bar, text=tr("Sostituisci originali…"), style="Danger.TButton", command=self.replace)
         self.b_replace.pack(side="right")
         self._stop_shown = False
@@ -916,7 +918,7 @@ class ConvertTab(ttk.Frame):
             b.pack(side="left", padx=(0, 6))
             self.chips[key] = (b, tr(label))
         ttk.Frame(chips, width=12).pack(side="left")
-        self.table = FileTable(self, self.COLS, (40, 225, 140, 115, 70, 115, 100, 75, 70, 88, 85, 230),
+        self.table = FileTable(self, self.COLS, (40, 215, 140, 115, 70, 115, 100, 75, 70, 80, 120, 85, 200),
                                {c: "e" for c in ("#", "Stima", "Originale", "Nuovo", "Risparmio")},
                                stretch={"File", "Note"}, bar=chips)
         self.table.pack(fill="both", expand=True)
@@ -943,6 +945,30 @@ class ConvertTab(ttk.Frame):
                 messagebox.showinfo(tr("Attendi"), tr("C'è già un'operazione in corso."))
             return
         (self.analyze_src, self.start, self.verify_dst, self.replace)[k]()
+
+    def quality(self):
+        def salvato():
+            self._voti_key = None
+            self.refresh()
+        QualityDialog(self, self.dst.get().strip(), salvato)
+
+    def _refresh_quality(self, dst):
+        """Rilegge i punteggi solo quando cambiano i file che li contengono."""
+        import qualita
+        key = (dst, read_json(STATE / f"{self.NAME}_status.json").get("done_count"), *(p.stat().st_mtime_ns if p.exists() else 0 for p in (qualita.FILE, qualita.FILE.with_name("qualita_accettati.json"))))
+        if key != self._voti_key:
+            try:
+                self._voti, self._avvisi = qualita.carica(), len(qualita.avvisi(dst)) if dst else 0
+                self._voti_key = key
+            except OSError:  # si riprova al prossimo giro; la sostituzione intanto si ferma da sola
+                pass
+        if self._avvisi != self._avvisi_shown:
+            self._avvisi_shown = self._avvisi
+            if self._avvisi:
+                self.b_qual["text"] = tr("Qualità da controllare… ({n})", n=self._avvisi)
+                self.b_qual.pack(side="left", padx=(8, 0), after=self.b_dst)
+            else:
+                self.b_qual.pack_forget()
 
     def browse(self, var):
         d = filedialog.askdirectory(initialdir=var.get() or None)
@@ -980,7 +1006,7 @@ class ConvertTab(ttk.Frame):
 
     def save_settings(self):
         self.settings.update(src=self.src.get(), dst=self.dst.get(), recursive=self.recursive.get(), extras=self.extras.get(),
-                             fullvmaf=self.fullvmaf.get(),
+                             controllo=self.controllo.get(),
                              efficient=dict(EFFICIENT_CHOICES)[key_of(EFFICIENT_CHOICES, self.efficient.get())],
                              content=dict(CONTENT_CHOICES)[key_of(CONTENT_CHOICES, self.content.get())],
                              target=self.target.get(), minsav=self.minsav.get(), parallel=self.parallel.get(),
@@ -1029,7 +1055,11 @@ class ConvertTab(ttk.Frame):
     def replace(self):
         import ciclo
         an = ciclo.carica()
-        todo = ciclo.da_sostituire(an)
+        try:
+            todo, fuori = ciclo.da_sostituire(an), len(ciclo.con_avviso(an))
+        except OSError as e:
+            messagebox.showerror(tr("Sostituisci originali"), tx(messaggio(e)))
+            return
         if not (an.get("verify_ok") and todo and self.analysis_ok(an)
                 and same_path(an.get("dst"), self.dst.get().strip())):
             messagebox.showinfo(tr("Sostituisci originali"), tr("Si attiva dopo una verifica della destinazione senza errori."))
@@ -1043,6 +1073,8 @@ class ConvertTab(ttk.Frame):
                + (tr(" di rete del NAS (@Recycle), se è attivo nella condivisione; altrimenti vengono eliminati definitivamente.")
                   if nas else tr(" di Windows."))
                + tr("\nI file convertiti prendono il loro posto e vengono tolti dalla cartella di destinazione."))
+        if fuori:
+            msg += tr("\n{n} file con un avviso sulla qualità restano fuori.", n=fuori)
         if not messagebox.askyesno(tr("Sostituisci originali"), msg + tr("\n\nSostituisco i file?"), icon="warning", default="no"):
             return
         self.app.op.run(tr("Sostituzione"), lambda pr: ciclo.sostituisci(an, pr), self.app.after_replace)
@@ -1074,8 +1106,8 @@ class ConvertTab(ttk.Frame):
             args.append("--no-recursive")
         if not self.extras.get():
             args.append("--no-extras")
-        if self.fullvmaf.get():
-            args.append("--full-vmaf")
+        if self.controllo.get():
+            args.append("--controllo")
         start_job(self.NAME, args)
 
     def kill(self):
@@ -1091,7 +1123,8 @@ class ConvertTab(ttk.Frame):
                     and (running or is_current(st)))
         conv_done = (conv_rel and not running and st.get("state") in ("completato", "fermato", "interrotto")
                      and (not a_ok or (st.get("started") or 0) >= (an.get("scanned_at") or 0) - 5))
-        ver = a_ok and an.get("verified_at") and same_path(an.get("dst"), dst) and conv_done
+        ver = (a_ok and an.get("verified_at") and same_path(an.get("dst"), dst) and conv_done
+               and an["verified_at"] >= (st.get("finished") or 0))  # una conversione successiva va verificata
         files = an.get("files", []) if a_ok else []
         n_enc = sum(1 for f in files if f.get("category") == "da ricodificare")
 
@@ -1116,6 +1149,8 @@ class ConvertTab(ttk.Frame):
             s.append(("done", tr("{n} file sostituiti", n=an.get("replaced_count", 0))))
         elif ver and an.get("verify_ok") and todo:
             s.append(("todo", tr("{n} file pronti · originali nel Cestino", n=len(todo))))
+        elif ver and an.get("verify_ok") and self._avvisi:
+            s.append(("todo", tr("{n} file da controllare: qualità", n=self._avvisi)))
         else:
             s.append(("todo", tr("dopo una verifica senza errori")))
 
@@ -1144,6 +1179,7 @@ class ConvertTab(ttk.Frame):
         an = read_json(STATE / "analisi.json")
         src, dst = self.src.get().strip(), self.dst.get().strip()
 
+        self._refresh_quality(dst)
         steps, nxt, can_replace = self._steps_state(st, an, running, busy)
         for k, (state, text) in enumerate(steps):
             if k == nxt and state == "todo" and nxt != 3:
@@ -1251,6 +1287,7 @@ class ConvertTab(ttk.Frame):
         counts["attesa"] = 0
         rows = []
         flt = self.filter.get()
+        voti = self._voti
         order = list(a_files) + [nm for nm in c_files if nm not in a_files]
         for i, nm in enumerate(order, 1):
             a, c = a_files.get(nm), c_files.get(nm)
@@ -1275,9 +1312,11 @@ class ConvertTab(ttk.Frame):
                     note += " · " + tr("audio web da aggiungere: {l}", l=", ".join(a["lingue_mute"]))
             else:
                 note = ""
+            nuovo = Path(c["out_path"]) if c and c.get("out_path") else Path(dst) / a["out_rel"] if chk and a.get("out_rel") else None
+            voto = voti.get(f"{os.path.normcase(str(nuovo))}|{new}") if nuovo else None
             est = a.get("est_saving") if a else 0
             vals = (i, nm, tr(BROWSER_TEXT.get(a.get("browser"), "")) if a else "", tx(a.get("category", "")) if a else "", size(est) if est else "", esito(c) if c else "",
-                    enc, size(orig), size(new), pct(new, orig), check_text(chk), note)
+                    enc, size(orig), size(new), pct(new, orig), quality_text(voto), check_text(chk), note)
             if g == "err":
                 tag = "errore"
             elif c and c.get("state") in ("in corso", "in attesa", "già presente"):
@@ -1303,7 +1342,10 @@ def is_current(d):
 
 def ciclo_da_sostituire(an):
     import ciclo
-    return ciclo.da_sostituire(an)
+    try:
+        return ciclo.da_sostituire(an)
+    except OSError:  # punteggi illeggibili: niente e' pronto finche' non si sa che cosa ha un avviso
+        return []
 
 
 # ----------------------------------------------------------- scheda archivio
@@ -1491,6 +1533,106 @@ class SubtitleDialog(tk.Toplevel):
         self.destroy()
         if self.cambiato and self.salvato:
             self.salvato()
+
+
+class QualityDialog(tk.Toplevel):
+    """File convertiti con un avviso sulla qualita': si guardano accanto all'originale e si accettano uno alla volta."""
+
+    COLS = ("File", "Media", "Scena peggiore", "Punto", "Motivo")
+
+    def __init__(self, master, dst, salvato=None):
+        super().__init__(master, background=C["bg"])
+        import qualita
+        self.qualita, self.dst, self.salvato = qualita, dst, salvato
+        self.title(tr("Qualità da controllare"))
+        dark_titlebar(self, C["bg"] == THEMES["dark"]["bg"])
+        self.transient(master.winfo_toplevel())
+        self.geometry("980x480")
+        self.minsize(980, 360)
+        f = ttk.Frame(self, padding=(14, 12))
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=tr("In questi file una scena è venuta peggio del limite, oppure la misura non è riuscita. Apri originale e "
+                             "convertito e confrontali nel punto indicato."), wraplength=940).pack(anchor="w")
+        ttk.Label(f, text=tr("Finché non accetti un file, il suo originale non viene sostituito."),
+                  style="Muted.TLabel", wraplength=940).pack(anchor="w", pady=(2, 8))
+        giu = ttk.Frame(f)
+        giu.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Button(giu, text=tr("Apri originale"), command=lambda: self.apri("origine")).pack(side="left")
+        ttk.Button(giu, text=tr("Apri convertito"), command=lambda: self.apri("file")).pack(side="left", padx=(8, 0))
+        ttk.Button(giu, text=tr("Accetta questo file"), style="Primary.TButton", command=self.accetta).pack(side="left", padx=(8, 0))
+        ttk.Button(giu, text=tr("Chiudi"), command=self.destroy).pack(side="right")
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(box, columns=self.COLS, show="headings", selectmode="browse")
+        for c, w in zip(self.COLS, (430, 70, 120, 80, 230)):
+            self.tree.heading(c, text=tr(c))
+            self.tree.column(c, width=w, stretch=c == "File")
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.mostra()
+        self.grab_set()
+        self.tree.focus_set()
+
+    def mostra(self):
+        try:
+            self.voci = self.qualita.avvisi(self.dst)
+        except OSError as e:
+            self.voci = []
+            messagebox.showerror(tr("Qualità da controllare"), tx(messaggio(e)), parent=self)
+        self.tree.delete(*self.tree.get_children())
+        for k, v in enumerate(self.voci):
+            p = Path(v["file"])
+            misurato = v.get("media") is not None
+            self.tree.insert("", "end", iid=str(k), values=(
+                f"{p.parent.name}  ›  {p.name}", i18n.num_sep(f"{v['media']:.1f}") if misurato else "–",
+                i18n.num_sep(f"{v['peggiore']:.0f}") if misurato else "–", minuto(v["istante"]) if misurato else "–",
+                tr("qualità sotto il limite") if misurato else tx(v.get("errore") or "non misurata")))
+        if self.voci:
+            self.tree.selection_set("0")
+            self.tree.focus("0")
+
+    def scelta(self):
+        s = self.tree.selection()
+        if s:
+            return self.voci[int(s[0])]
+        messagebox.showinfo(tr("Qualità da controllare"), tr("Scegli una sola riga."), parent=self)
+
+    def apri(self, quale):
+        v = self.scelta()
+        if v:
+            try:
+                os.startfile(v.get(quale) or "")
+            except OSError as e:
+                messagebox.showerror(tr("Qualità da controllare"), messaggio(e), parent=self)
+
+    def accetta(self):
+        v = self.scelta()
+        if v:
+            try:
+                self.qualita.accetta(v["file"])
+            except OSError as e:
+                messagebox.showerror(tr("Qualità da controllare"), messaggio(e), parent=self)
+                return
+            self.mostra()
+            if self.salvato:
+                self.salvato()
+
+
+def minuto(sec):
+    return f"{int(sec) // 60}:{int(sec) % 60:02d}"
+
+
+def quality_text(v):
+    """Colonna Qualita': media e scena peggiore, con un segno se c'e' un avviso non accettato."""
+    if not v:
+        return ""
+    segno = "" if v.get("stato") == "ok" else "✓ " if v.get("accettato") else "⚠ "
+    if v.get("media") is None:
+        return segno + tx("non misurata")
+    return f"{segno}{i18n.num_sep(format(v['media'], '.1f'))} · min {v['peggiore']:.0f}"
 
 
 def consegna_elenco():

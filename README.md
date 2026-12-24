@@ -15,6 +15,8 @@ Built for people who keep their videos on a NAS and watch them on a TV through d
 - **Analysis** of a folder or of the whole archive: TV compatibility, estimated saving and a recommended action for every file.
 - **Conversion from A to B** with parallel encodes (up to 4 NVENC + 1 Quick Sync) and GPU decoding. The source folder is only read.
 - **Measured quality**: 3 clips per file and a binary search on the quality parameter with VMAF. If encoding doesn't save at least 10%, the file is only remuxed to MKV.
+- **Full quality check**: every re-encoded file is measured from start to finish. If a scene drops below the limit, the file is encoded once more at higher quality; if that is still not enough, its original is not replaced until you have compared the two and accepted it.
+- **Original creation date** kept in the metadata of the converted file.
 - **Browser-friendly audio for anime**: in anime and cartoon folders AC-3, E-AC-3 and DTS become stereo AAC, because browsers play them silently.
 - **Compatibility first, size second**: every file must suit both the TV and the browser. Videos that either cannot read (DivX, MPEG-2, WMV, 10-bit H.264) are always re-encoded, even when the file does not get smaller; movies and TV series with AC-3 or DTS audio get a stereo AAC track in front of the original one. If a file has several languages, each one gets its own, so you can choose in the browser. The **Browser** column and `data/browser.csv` list what is missing.
 - **Subtitle language**: the scan reports subtitle tracks that don't declare one, and **Subtitle language…** lets you set it after reading the first lines. The file itself is left alone: the language is written to the MKV when it is converted.

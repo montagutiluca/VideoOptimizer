@@ -3,15 +3,17 @@
 Contiene: lancio di ffmpeg con avanzamento, VMAF, ricerca della qualita',
 codifica completa in MKV, file di stato per l'interfaccia grafica.
 """
+import datetime
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
 
 import settings
 from analyze import AUDIO_BROWSER, TITOLO_BROWSER, _commento, _lang, audio_pronto, lingue_mute, traccia_predefinita
-from percorsi import messaggio, temporaneo
+from percorsi import esteso, messaggio, temporaneo
 
 ROOT = Path(__file__).resolve().parent
 STATE_DIR = ROOT / "stato"
@@ -23,11 +25,13 @@ FFMPEG = settings.ffmpeg_path(CFG)
 
 NVENC_PRESET = CFG.get("nvenc_preset", "p5")
 # codec che la RTX decodifica in hardware (NVDEC) a 8/10 bit 4:2:0; gli altri restano sulla CPU
-NVDEC_CODECS = {"h264", "hevc", "vp9", "av1", "mpeg2video", "mpeg1video", "mpeg4", "vc1", "wmv3", "vp8"}
+# mpeg4 (DivX/Xvid) resta alla CPU: NVDEC rovina i file con GMC o con certi B-frame (scena a 50 invece di 99)
+NVDEC_CODECS = {"h264", "hevc", "vp9", "av1", "mpeg2video", "mpeg1video", "vc1", "wmv3", "vp8"}
 
 CLIP_SEC = 30
 CLIP_POS = (0.2, 0.5, 0.8)
 VMAF_MIN_CLIP_GAP = 2.0    # nessuno spezzone piu' di 2 punti sotto il target
+SCENA_SEC = 2              # una scena rovinata: due secondi consecutivi
 THREADS = os.cpu_count() or 16
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -180,27 +184,54 @@ def deint_filter(v):
 
 
 # ------------------------------------------------------------------- VMAF
-def vmaf(distorted, reference, cwd, logname, pre_ref="", subsample=1, ref_stream=None, abort=None):
-    """Ritorna dict con mean, min, p1 (1o percentile) del VMAF."""
+def scene(frames, fps, passo=5):
+    """Media di ogni finestra di due secondi, spostata di un punteggio alla volta: [(inizio in secondi, media)]."""
+    if not frames:
+        return []
+    w = min(len(frames), max(1, round(SCENA_SEC * fps / passo)))
+    somma, out = sum(frames[:w]), []
+    for i in range(len(frames) - w + 1):
+        if i:
+            somma += frames[i + w - 1] - frames[i - 1]
+        out.append((i * passo / fps, round(somma / w, 2)))
+    return out
+
+
+def vmaf(distorted, reference, cwd, logname, pre_ref="", subsample=1, ref_stream=None, abort=None, threads=THREADS,
+         conta=False, per_tempo=None):
+    """Ritorna dict con mean, min, p1 (1o percentile) del VMAF e frames, i punteggi in ordine.
+
+    conta: aggiunge "contati", i fotogrammi decodificati di file nuovo e originale.
+    per_tempo: fotogrammi al secondo; si abbinano per tempo invece che per numero.
+    """
     ref_sel = f"1:{ref_stream}" if ref_stream is not None else "1:v:0"
     # I fotogrammi vengono abbinati per numero d'ordine, non per timestamp: l'MKV arrotonda i
     # tempi al millisecondo e un abbinamento per timestamp a volte confronta il fotogramma sbagliato.
-    renum = "settb=AVTB,setpts=N/25/TB"
+    renum = f"setpts=PTS-STARTPTS,fps={per_tempo:.6f}" if per_tempo else "settb=AVTB,setpts=N/25/TB"
     graph = (f"[0:v:0]{renum},format=yuv420p10le[d];"
              f"[{ref_sel}]{pre_ref}{renum},format=yuv420p10le[r];"
-             f"[d][r]libvmaf=n_threads={THREADS}:n_subsample={subsample}:log_fmt=json:log_path={logname}")
-    code, dt, err = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(distorted),
+             f"[d][r]libvmaf=n_threads={threads}:n_subsample={subsample}:log_fmt=json:log_path={logname}")
+    code, dt, err = run([FFMPEG, "-hide_banner", "-loglevel", "verbose" if conta else "error", "-i", str(distorted),
                          "-fflags", "+genpts", "-i", str(reference), "-lavfi", graph, "-f", "null", "-"],
                         cwd=cwd, abort=abort)
     p = Path(cwd) / logname
     if code != 0 or not p.exists():
+        p.unlink(missing_ok=True)
         return {"error": err[-500:]}
     data = json.loads(p.read_text(encoding="utf-8"))
-    frames = sorted(f["metrics"]["vmaf"] for f in data.get("frames", []))
+    punteggi = [f["metrics"]["vmaf"] for f in data.get("frames", [])]
+    frames = sorted(punteggi)
     pooled = data["pooled_metrics"]["vmaf"]
     p.unlink()
     return {"mean": round(pooled["mean"], 2), "min": round(pooled["min"], 2),
-            "p1": round(frames[max(0, int(len(frames) * 0.01) - 1)], 2) if frames else None, "secs": round(dt, 1)}
+            "p1": round(frames[max(0, int(len(frames) * 0.01) - 1)], 2) if frames else None, "secs": round(dt, 1),
+            "frames": punteggi, **({"contati": _contati(err)} if conta else {})}
+
+
+def _contati(err):
+    """Fotogrammi decodificati dei due ingressi, dal resoconto finale di ffmpeg."""
+    n = {int(a): int(b) for a, b in re.findall(r"Input stream #(\d+):\d+ \(video\):.*?(\d+) frames decoded", err)}
+    return n.get(0, 0), n.get(1, 0)
 
 
 # ---------------------------------------------------------------- encoder
@@ -221,17 +252,19 @@ def video_args(enc, q, anime=False):
     raise ValueError(enc)
 
 
-def make_clips(src, vidx, dur, deint, clipdir, log, abort=None):
+def make_clips(src, vidx, dur, deint, clipdir, log, abort=None, inizi=None, durata=CLIP_SEC):
+    """Spezzoni senza perdita: tre a posizioni fisse, oppure quelli che cominciano a "inizi" (secondi)."""
     clipdir.mkdir(parents=True, exist_ok=True)
     refs = []
     n = len(CLIP_POS) if dur > CLIP_SEC * 4 else 1
     positions = CLIP_POS if n == 3 else (0.5,)
-    for i, pos in enumerate(positions):
+    if inizi is None:
+        inizi = [max(0.0, dur * pos - durata / 2) for pos in positions]
+    for i, start in enumerate(inizi):
         ref = clipdir / f"ref{i}.mkv"
         if not ref.exists():
-            start = max(0.0, dur * pos - CLIP_SEC / 2)
             code, _, err = run([FFMPEG, "-hide_banner", "-y", "-fflags", "+genpts", "-ss", f"{start:.2f}", "-i", str(src),
-                                "-t", str(CLIP_SEC), "-map", f"0:{vidx}", "-vf", (deint or "") + "null",
+                                "-t", str(durata), "-map", f"0:{vidx}", "-vf", (deint or "") + "null",
                                 "-c:v", "ffv1", "-level", "3", "-an", "-sn", "-dn", str(ref)], log=log, abort=abort)
             if code != 0:
                 raise RuntimeError(f"estrazione spezzone fallita: {err[-300:]}")
@@ -256,15 +289,19 @@ def try_quality(enc, q, refs, anime, clipdir, log, src_fps=25.0, abort=None):
         scores.append(v)
     mean = sum(s["mean"] for s in scores) / len(scores)
     nframes = CLIP_SEC * len(refs) * src_fps
-    return {"q": q, "bytes": sizes, "kbps": round(sizes * 8 / (CLIP_SEC * len(refs)) / 1000),
+    return {"q": q, "scena": min(m for s in scores for _, m in scene(s["frames"], src_fps, 1) or [(0, 0.0)]), "bytes": sizes, "kbps": round(sizes * 8 / (CLIP_SEC * len(refs)) / 1000),
             "vmaf_mean": round(mean, 2), "vmaf_clip_min": min(s["mean"] for s in scores),
             "vmaf_p1": min((s["p1"] for s in scores if s["p1"] is not None), default=None),
             "enc_secs": round(secs, 1), "fps": round(nframes / secs, 1) if secs else None}
 
 
-def search(enc, refs, anime, clipdir, log, cache, target=95.0, src_fps=25.0, abort=None, on_try=None):
-    """Ricerca binaria del q piu' alto (piu' compresso) che resta sopra il target VMAF."""
-    lo, hi = ENCODERS[enc]["range"]
+def search(enc, refs, anime, clipdir, log, cache, target=95.0, src_fps=25.0, abort=None, on_try=None,
+           intervallo=None, scena_min=None):
+    """Ricerca binaria del q piu' alto (piu' compresso) che resta sopra il target VMAF.
+
+    Con scena_min conta solo la scena peggiore degli spezzoni; intervallo sostituisce quello dell'encoder.
+    """
+    lo, hi = intervallo or ENCODERS[enc]["range"]
 
     def ok(q):
         key = str(q)
@@ -275,6 +312,8 @@ def search(enc, refs, anime, clipdir, log, cache, target=95.0, src_fps=25.0, abo
         r = cache[key]
         if "error" in r:
             raise RuntimeError(r["error"])
+        if scena_min is not None:
+            return r["scena"] >= scena_min
         return r["vmaf_mean"] >= target and r["vmaf_clip_min"] >= target - VMAF_MIN_CLIP_GAP
 
     floor = lo
@@ -317,6 +356,33 @@ def list_files(root, recursive=True, extra_ext=()):
             elif ext in extra_ext:
                 extras.append(p)
     return videos, extras
+
+
+def data_originale(src, info):
+    """Data di creazione del video, in UTC: quella scritta nel file; se manca o non e' credibile (1970, 2036...),
+    la piu' vecchia tra creazione e modifica del file su disco (una copia rinnova la prima, non la seconda)."""
+    def credibile(d):
+        return 1990 <= d.year and d.timestamp() <= time.time() + 86400
+
+    tags = {k.lower(): v for k, v in (info["format"].get("tags") or {}).items()}
+    date = []
+    try:
+        d = datetime.datetime.fromisoformat(str(tags.get("creation_time", "")).strip().replace(" ", "T", 1))
+        date = [d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)]
+    except ValueError:
+        pass
+    if not date or not credibile(date[0]):
+        try:
+            st = esteso(src).stat()
+        except OSError:
+            return None
+        date = sorted(d for s in (st.st_mtime, getattr(st, "st_birthtime", st.st_mtime))
+                      if credibile(d := datetime.datetime.fromtimestamp(max(s, 0), datetime.timezone.utc)))
+    return date[0].astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if date else None
+
+
+def data_tag(src, info):
+    return ["-metadata", f"creation_time={d}"] if (d := data_originale(src, info)) else []
 
 
 def opt_tag(how):
@@ -430,7 +496,7 @@ def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc
             args += ["-vf", ("bwdif_cuda=mode=0," if deint else "") + "scale_cuda=format=p010le"]
         elif deint:
             args += ["-vf", deint.rstrip(",")]
-        return args + vargs + color + a_args + opt_tag(f"{enc} q{q}") + \
+        return args + vargs + color + a_args + opt_tag(f"{enc} q{q}") + data_tag(src, info) + \
             ["-c:t", "copy", "-max_muxing_queue_size", "4096", "-f", "matroska", str(part)]
 
     attempts = [True, False] if enc == "nvenc" and gpu_decodable(v) else [False]
@@ -452,7 +518,7 @@ def remux(src, dst, info, log, on_progress=None, abort=None, audio="doppio"):
     dur = float(info["format"].get("duration") or 0)
     a_maps, a_args, notes = _audio_sub_args(info["streams"], audio)
     part = temporaneo(dst, ".part.mkv")
-    args = _base_input(src) + _maps(v["index"], a_maps) + ["-c:v", "copy"] + a_args + opt_tag("remux") + \
+    args = _base_input(src) + _maps(v["index"], a_maps) + ["-c:v", "copy"] + a_args + opt_tag("remux") + data_tag(src, info) + \
         ["-c:t", "copy", "-max_muxing_queue_size", "4096", "-f", "matroska", str(part)]
     code, dt = run_progress(args, dur, on_progress, log, abort)
     if code != 0:

@@ -102,6 +102,27 @@ class Testi(unittest.TestCase):
         for s in ("✓ Pronto", "→ Audio o contenitore", "✕ Da ricodificare", "? A mano", "Apri elenco browser (Excel)", "Lingua dei sottotitoli", "Leggi le prime battute"):
             self.assertIn(s, i18n.EN)
 
+    def test_ogni_testo_dell_interfaccia_e_tradotto(self):
+        import ast
+        codice = (Path(i18n.__file__).parent / "VideoOptimizer.pyw").read_text(encoding="utf-8")
+        testi = {n.args[0].value for n in ast.walk(ast.parse(codice)) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", "") == "tr" and n.args and isinstance(n.args[0], ast.Constant)}
+        self.assertEqual(sorted(t for t in testi if t and t not in i18n.EN), [])
+
+    def test_le_note_sulla_qualita_sono_tradotte(self):
+        prima = i18n.LANG
+        self.addCleanup(i18n.set_lang, prima)
+        i18n.set_lang("en")
+        for it, en in (("controllo qualità", "quality check"),
+                       ("ricodifica: scena difficile a 12:45 · NVENC q 24", "re-encoding: difficult scene at 12:45 · NVENC q 24"),
+                       ("h264 SD · rifatto per una scena difficile a 1:05", "h264 SD · redone for a difficult scene at 1:05"),
+                       ("qualità sotto il limite a 1:05", "quality below the limit at 1:05"),
+                       ("scena rovinata a 1:05: codifica scartata", "damaged scene at 1:05: encode discarded"),
+                       ("risparmio stimato sotto la soglia: non codificato", "estimated saving below the threshold: not encoded"),
+                       ("qualità non misurata (misura non riuscita)", "quality not measured (measurement failed)"),
+                       ("qualità non misurata (fotogrammi diversi dall'originale)", "quality not measured (frames differ from the original)")):
+            self.assertEqual(i18n.tx(it), en)
+
 
 if __name__ == "__main__":
     unittest.main()

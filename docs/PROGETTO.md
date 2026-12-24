@@ -51,12 +51,13 @@ Le regole di compatibilità seguono il profilo predefinito di una **TV Samsung d
   A parità di VMAF produce file dal 10 al 25% più piccoli di NVENC.
 - **x265** (`medium`, `-tune animation` per gli anime) è supportato dal motore ma non usato: circa la metà più lento.
 - **Intervalli di ricerca della qualità:** NVENC 18–36, QSV 12–30, x265 12–30.
-- **Pipeline su GPU:** decodifica `-hwaccel cuda -hwaccel_output_format cuda`, conversione con `scale_cuda=format=p010le`, deinterlacciamento `bwdif_cuda`. Per H.264 10 bit, DivX `msmpeg4`, 4:2:2 o in caso di errore il file viene rifatto con la decodifica sulla CPU.
+- **Pipeline su GPU:** decodifica `-hwaccel cuda -hwaccel_output_format cuda`, conversione con `scale_cuda=format=p010le`, deinterlacciamento `bwdif_cuda`. Per H.264 10 bit, DivX e Xvid (NVDEC ne rovina alcuni, con GMC o certi B-frame), 4:2:2 o in caso di errore il file viene rifatto con la decodifica sulla CPU.
 - **Deinterlacciamento:** `bwdif` quando `field_order` è tt, bb, tb o bt.
 - **Timestamp:** AVI, MPG, VOB, TS e M2TS ricevono `-fflags +genpts`.
 - **Audio originale:** si copiano AAC, AC3, E-AC-3, MP3, MP2, DTS e Vorbis; gli altri diventano E-AC-3 640k (più di 2 canali) o AAC 256k.
 - **Sottotitoli:** `mov_text` diventa SRT, gli altri si copiano; allegati, capitoli e metadati restano. Se la lingua manca ed è stata indicata con «Lingua sottotitoli…» (`sottotitoli.py`, scelte in `data/lingue_sottotitoli.json`, legate a dimensione e durata del file), si scrive nell'MKV.
 - **Etichetta:** ogni MKV prodotto porta il tag `VIDEOOPTIMIZER=<encoder q / remux> <data>`. Alla rilettura il file risulta "già ottimizzato" e non viene più rielaborato.
+- **Data di creazione originale:** resta nei metadati del file nuovo (`creation_time`). Se l'originale non la contiene, o è fasulla (1970, 2036), si usa la più vecchia tra creazione e modifica del file su disco.
 - **Scrittura sicura:** il file si scrive come `.part.mkv` e si rinomina a fine lavoro; poi si controlla che sia leggibile e che la durata coincida con l'originale (scarto massimo 2 s o 1%).
 
 ---
@@ -67,7 +68,22 @@ Le regole di compatibilità seguono il profilo predefinito di una **TV Samsung d
 - **Spezzoni:** 3 da 30 secondi al 20%, 50% e 80% della durata, estratti senza perdita (FFV1).
 - **Ricerca:** binaria sul parametro di qualità; vince il valore più compresso che rispetta l'obiettivo.
 - **Allineamento:** in VMAF entrambe le tracce passano per `settb=AVTB,setpts=N/25/TB`. Senza, i timestamp al millisecondo dei MKV disallineano libvmaf e il punteggio crolla.
-- **Verifica facoltativa** sul file intero, su 1 fotogramma ogni 5.
+
+### Controllo completo del file (`qualita.py`)
+Tre spezzoni non dicono tutto: una scena difficile altrove può uscire rovinata anche con una media di 95. Con "Controllo completo della qualità" (attivo in partenza) ogni file ricodificato si misura per intero, su 1 fotogramma ogni 5.
+
+- **Limiti:** media ≥ **94** e scena peggiore ≥ **85**. Una scena è una finestra di 2 secondi, quindi un singolo fotogramma non conta. Il limite 85 è stato scelto confrontando a occhio le immagini di scene vere: a 82–84 si perde un po' di grana e di dettaglio fine, a 77 la perdita si nota.
+- **Se non basta** si cerca una qualità più alta sulle tre scene peggiori (10 secondi l'una, con 1 punto di margine) e si rifà il file, **una volta sola**.
+- **Se nemmeno così basta:** un file già compatibile non si ricodifica e fa solo il remux; di uno incompatibile si tiene la versione migliore, con un avviso.
+- **Avvisi:** colonna Qualità e pulsante "Qualità da controllare…". L'originale di un file con avviso non si sostituisce finché l'utente non accetta quel file. L'accettazione vale per percorso e dimensione: un file rifatto va controllato di nuovo.
+- **Fotogrammi diversi:** se i due file non hanno lo stesso numero di fotogrammi (tipico dei vecchi DivX) il confronto si ripete per tempo invece che per numero. Se il punteggio resta basso il file risulta "non misurato", non "rovinato".
+- **Punteggi illeggibili:** se il file dei punteggi c'è ma non si legge, la sostituzione si ferma: senza saperlo si perderebbero gli avvisi.
+- **HDR:** il punteggio si registra ma non decide, perché è meno attendibile.
+- **File già in destinazione senza punteggio:** si misurano senza rifarli; i remux no, perché le immagini sono quelle di prima.
+- **Risparmio stimato:** se gli spezzoni dicono già che il risparmio non arriva alla soglia (con 5 punti di tolleranza) la codifica completa si salta.
+- **Tempi:** si misurano circa 36 secondi di video in 720p al secondo, tanti con una misura sola quanti con due o tre insieme; per questo sono al massimo 2 alla volta. Su 8 file di prova il controllo ha allungato il lavoro del 29%, compreso un file rifatto.
+
+I punteggi stanno in `data/qualita.json`, le accettazioni in `data/qualita_accettati.json`, perché interfaccia e conversione sono due processi distinti.
 
 ### Quando la codifica di prova viene scartata
 Un solo valore di qualità vale per tutto il file. Se uno spezzone contiene una scena molto difficile (buio con grana o pioggia, molto movimento), per tenerlo a VMAF 95 serve una qualità alta anche nelle scene facili, e il file può risultare **più grande dell'originale**. In quel caso la codifica viene scartata e si fa solo il remux: la colonna Note riporta "codifica di prova −22% (più grande dell'originale): scartata". Un file più grande dell'originale si tiene solo se l'originale non è compatibile con la TV o con il browser.
@@ -171,7 +187,7 @@ Dopo la sostituzione l'origine viene riletta: i file risultano "già ottimizzati
 - **`scan_library.py`** è incrementale (rilegge solo i file nuovi o cambiati) e salva l'output di ffprobe in `data/inventory.db`. Una cartella non raggiungibile conserva i suoi dati.
 - **`build_report.py`** genera `report.html` e `data/inventario.csv`.
 - **`make_sd_list.py`** genera `data/lista_SD.xlsx` con i video sotto il 720p da sostituire con versioni migliori.
-- **`registro_conversioni.csv`** (separatore `;`, virgola decimale, si apre in Excel) riceve una riga per ogni file convertito, rimuxato, copiato, in errore o sostituito.
+- **`registro_conversioni.csv`** (separatore `;`, virgola decimale, si apre in Excel) riceve una riga per ogni file convertito, rimuxato, copiato, in errore o sostituito. Le ultime due colonne sono "VMAF medio" e "Scena peggiore"; un registro delle versioni precedenti si aggiorna da solo, dopo una copia in `data/registro_prima_1.6.csv`.
 
 ---
 
@@ -203,10 +219,7 @@ Dopo la sostituzione l'origine viene riletta: i file risultano "già ottimizzati
 
 1. **Sorgenti HEVC:** NVENC non guadagna, Quick Sync e x265 arrivano a circa −40%. Si potrebbero instradare alla coda Quick Sync con una regola dedicata.
 2. **Quick Sync come encoder principale** dove conta la dimensione: file più piccoli del 10–25%.
-3. **Margine VMAF:** gli spezzoni sovrastimano il file intero di 0,2 punti in media (fino a 1,1); un obiettivo di 95,5 garantirebbe 95 sul file intero.
-4. **Interruzione anticipata:** se sugli spezzoni il bitrate scelto si avvicina a quello della sorgente, saltare la codifica completa.
-5. **Riconoscimento degli anime** nelle cartelle senza parole chiave nel percorso.
-6. **Upscaling degli anime SD** con Real-CUGAN o Real-ESRGAN animevideov3.
-7. **Nomi in conflitto** (`X.avi` e `X.mp4` nella stessa cartella): aggiungere un suffisso.
-8. **Analisi, verifica e sostituzione in un processo separato**, come la conversione.
-9. **Interfaccia in inglese.**
+3. **Riconoscimento degli anime** nelle cartelle senza parole chiave nel percorso.
+4. **Upscaling degli anime SD** con Real-CUGAN o Real-ESRGAN animevideov3.
+5. **Nomi in conflitto** (`X.avi` e `X.mp4` nella stessa cartella): aggiungere un suffisso.
+6. **Analisi, verifica e sostituzione in un processo separato**, come la conversione.

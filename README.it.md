@@ -13,6 +13,8 @@ Pensato per chi tiene i video su un NAS e li guarda su una TV in riproduzione di
 - **Analisi** di una cartella o dell'intero archivio: compatibilità con la TV, risparmio stimato, azione consigliata per ogni file.
 - **Conversione da A a B** con più codifiche in parallelo (fino a 4 NVENC + 1 Quick Sync) e decodifica sulla GPU. La cartella di origine viene solo letta.
 - **Qualità misurata**: 3 spezzoni per file, ricerca binaria del parametro di qualità con VMAF; se la codifica di un file già compatibile non fa risparmiare almeno il 10%, il file viene solo rimuxato in MKV.
+- **Controllo completo della qualità**: ogni file ricodificato si misura dall'inizio alla fine. Se una scena scende sotto il limite il file si rifà una volta con una qualità più alta; se non basta ancora, l'originale non si sostituisce finché non hai confrontato i due file e accettato quello nuovo.
+- **Data di creazione originale** conservata nei metadati del file convertito.
 - **Audio degli anime per il browser**: nelle cartelle di anime e cartoni AC-3, E-AC-3 e DTS diventano AAC stereo, perché nel browser resterebbero muti.
 - **Prima la compatibilità, poi il peso**: ogni file deve andare bene per la TV e per il browser. I video che uno dei due non legge (DivX, MPEG-2, WMV, H.264 a 10 bit) si ricodificano sempre, anche se il file non diventa più leggero; film e serie con audio AC-3 o DTS ricevono una traccia AAC stereo davanti all'originale. Se il file ha più lingue, ognuna riceve la sua, così nel browser si può scegliere. La colonna **Browser** e `data/browser.csv` elencano che cosa manca.
 - **Lingua dei sottotitoli**: quando un file non la dichiara la scansione lo segnala, e **Lingua sottotitoli…** permette di indicarla guardando le prime righe. Il file resta com'è: la lingua si scrive nell'MKV alla conversione.
@@ -79,6 +81,7 @@ Con 4 codifiche NVENC p5 in parallelo e decodifica sulla GPU: circa 1.300 fps in
 | `VideoOptimizer.pyw` | Interfaccia grafica |
 | `i18n.py` | Testi dell'interfaccia in inglese (l'italiano è nel codice) |
 | `core.py` | Motore: ffmpeg, VMAF, ricerca della qualità, codifica, remux |
+| `qualita.py` | Controllo completo: misura, scena peggiore, ricodifica, avvisi |
 | `convert.py` | Conversione da A a B in parallelo (processo separato) |
 | `ciclo.py` | Analisi dell'origine, verifica, sostituzione degli originali |
 | `percorsi.py` | Percorsi oltre 260 caratteri e nomi di file particolari |

@@ -11,7 +11,9 @@ B vengono saltati, quindi un lavoro interrotto riprende da dove era rimasto.
 
 Uso:  python convert.py --src A --dst B [--no-recursive] [--efficient remux|copy|skip]
                         [--target 95] [--min-saving 0.10] [--content auto|animation|live]
-                        [--no-extras] [--full-vmaf] [--parallel 2]
+                        [--no-extras] [--controllo] [--parallel 2]
+
+Con --controllo ogni file ricodificato si misura per intero (qualita.py): se una scena e' rovinata si rifa' una volta.
 
 La compatibilita' con TV e browser viene prima del peso: un video che uno dei due non legge si ricodifica sempre,
 anche se non diventa piu' leggero; solo tra file compatibili si guarda quanto spazio si risparmia.
@@ -28,6 +30,7 @@ import time
 from pathlib import Path
 
 import core
+import qualita
 import registro
 import sottotitoli
 from analyze import REGOLE, analyze_row, audio_mode, non_pronto
@@ -72,7 +75,7 @@ def main():
     ap.add_argument("--min-saving", type=float, default=0.10)
     ap.add_argument("--content", choices=["auto", "animation", "live"], default="auto")
     ap.add_argument("--no-extras", action="store_true")
-    ap.add_argument("--full-vmaf", action="store_true")
+    ap.add_argument("--controllo", action="store_true", help="misura per intero ogni file ricodificato")
     ap.add_argument("--parallel", type=int, default=4, help="codifiche NVENC contemporanee (1-4)")
     ap.add_argument("--qsv", action="store_true", help="aggiunge un lavoratore su Quick Sync (GPU Intel)")
     a = ap.parse_args()
@@ -137,6 +140,12 @@ def main():
         except RuntimeError:
             pass
 
+    def registro_scrivi(*args, **kw):
+        try:
+            registro.scrivi(*args, **kw)
+        except Exception as e:
+            print(f"registro non aggiornato: {messaggio(e)}", flush=True)
+
     def worker(slot):
         while True:
             if st.stop_requested():
@@ -145,12 +154,15 @@ def main():
                 i = next(next_idx, None)
             if i is None:
                 return
-            process(slot, i)
             f = files[i]
+            try:
+                process(slot, i)
+            except Exception as e:  # un guasto su un file non deve fermare la coda
+                f.update(state="errore", detail=messaggio(e)[-300:], log_op=f.get("log_op") or "conversione")
             if f.get("log_op"):
-                registro.scrivi(f["log_op"], src / f["name"], f.get("out_path"), f["state"], f["size"], f.get("out_size"),
+                registro_scrivi(f["log_op"], src / f["name"], f.get("out_path"), f["state"], f["size"], f.get("out_size"),
                                 f.get("secs"), f.get("encoder", ""), f.get("q", ""), f.get("duration"),
-                                f.get("detail", "") if f["state"] == "errore" else "")
+                                f.get("detail", "") if f["state"] == "errore" else "", vmaf=f.get("vmaf"), scena=f.get("scena"))
             with lock:
                 currents.pop(slot, None)
                 tot["done_bytes"] += f["size"]
@@ -167,6 +179,29 @@ def main():
             out.unlink()
             raise RuntimeError(f"ancora non adatto al browser: {manca}")
 
+    def riporta(f, m, stato):
+        f.update(vmaf=(m or {}).get("media"), scena=(m or {}).get("peggiore"), istante=(m or {}).get("istante"), qualita=stato)
+
+    def misura_presente(p, out, f, slot, avviso):
+        """Un file rimasto da un lavoro precedente tiene il suo punteggio; se non l'ha mai avuto si misura, senza rifarlo."""
+        v = qualita.voce(out)
+        if v:
+            riporta(f, v, v["stato"])
+            return
+        try:
+            tag = {k.upper(): x for k, x in (core.probe(out)["format"].get("tags") or {}).items()}.get("VIDEOOPTIMIZER", "")
+            if not a.controllo or not tag or tag.startswith("remux"):  # con il remux le immagini sono quelle di prima
+                return
+            avviso("controllo qualità", 0.5)
+            info = core.probe(p)
+            m = qualita.misura(out, p, info, core.deint_filter(core.main_video(info)), logdir, f"qualita_w{slot}", abort)
+            hdr = analyze_row(normale(p), "", "live", p.stat().st_size, json.dumps(info), None).get("hdr")
+            stato = qualita.IGNOTA if "errore" in m else qualita.OK if hdr or qualita.buona(m) else qualita.SOTTO
+        except Exception as e:
+            m, stato = {"errore": messaggio(e)[-200:]}, qualita.IGNOTA
+        qualita.salva(out, m, stato, origine=p)
+        riporta(f, m, stato)
+
     def process(slot, i):
         p = videos[i]
         f = files[i]
@@ -181,9 +216,11 @@ def main():
                 publish()
 
         if out.exists() and gia_valido(out, guess_content(normale(p), a.content)):
-            f.update(state="già presente", out_size=out.stat().st_size, action="saltato")
+            misura_presente(p, out, f, slot, cur)
+            f.update(state="già presente", out_size=out.stat().st_size, action="saltato", out_path=normale(out))
         else:
             f["state"] = "in corso"
+            candidati = []
             try:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 cur("analisi", 0.01)
@@ -216,30 +253,78 @@ def main():
                         cur(f"ricerca qualità {ENC_LABEL[slot_enc[slot]]}: prova q {q}", 0.03 + 0.17 * min(1, tries[0] / 5))
                     enc = slot_enc[slot]
                     anime = content == "animation"
-                    q, _ = core.search(enc, refs, anime, clipdir, log, {}, a.target, fps, abort, on_try)
-                    shutil.rmtree(clipdir, ignore_errors=True)
+                    prove = {}
+                    q, _ = core.search(enc, refs, anime, clipdir, log, prove, a.target, fps, abort, on_try)
                     label = ENC_LABEL[enc]
-
-                    def prog(frac, enc_fps):
-                        cur(f"codifica {label} q {q} · {enc_fps:.0f} fps", 0.2 + 0.75 * frac)
-                    core.full_encode(p, out, info, q, deint, log, prog, abort, enc=enc, anime=anime,
-                                     audio=audio)
-                    controlla(out, info, content)
-                    new = out.stat().st_size
-                    if da_tenere(new, p.stat().st_size, a.min_saving, blocked):
-                        encoded = True
-                        f.update(action=f"ricodificato {label} (q {q})", log_op="ricodifica", encoder=label, q=q)
-                        if a.full_vmaf:
-                            cur("VMAF sul file intero", 0.97)
-                            vm = core.vmaf(out, p, logdir, f"full_vmaf_w{slot}.json", pre_ref=deint, subsample=5,
-                                           ref_stream=v["index"])
-                            f["vmaf"] = vm.get("mean")
+                    if not blocked and not qualita.conviene((prove.get(str(q)) or {}).get("kbps"), r, dur, a.min_saving):
+                        f["detail"] += " · risparmio stimato sotto la soglia: non codificato"
                     else:
-                        out.unlink()
-                        trial = 1 - new / p.stat().st_size
-                        f["trial_saving"] = round(trial, 3)
-                        why = "più grande dell'originale" if trial < 0 else f"sotto la soglia del {a.min_saving:.0%}"
-                        f["detail"] += f" · codifica di prova {trial:+.0%} ({why}): scartata"
+                        peso = p.stat().st_size
+
+                        def codifica(q):
+                            # il nome finale lo prende solo il file scelto; i .part.mkv rimasti si cancellano all'avvio
+                            c = temporaneo(out, f".c{len(candidati) + 1}.part.mkv")
+                            candidati.append(c)
+                            if len(candidati) == 1:
+                                def prog(frac, enc_fps):
+                                    cur(f"codifica {label} q {q} · {enc_fps:.0f} fps", 0.2 + 0.6 * frac)
+                            else:
+                                def prog(frac, enc_fps):
+                                    cur(f"ricodifica: scena difficile a {minuto[0]} · {label} q {q}", 0.85 + 0.1 * frac)
+                            core.full_encode(p, c, info, q, deint, log, prog, abort, enc=enc, anime=anime, audio=audio)
+                            controlla(c, info, content)
+                            return c
+
+                        def misura(c):
+                            cur("controllo qualità", 0.82 if len(candidati) == 1 else 0.97)
+                            return qualita.misura(c, p, info, deint, logdir, f"qualita_w{slot}", abort)
+
+                        minuto = [""]
+
+                        def cerca(m, q):
+                            """Una qualita' piu' alta che regga sulle scene peggiori."""
+                            minuto[0] = f"{int(m['istante']) // 60}:{int(m['istante']) % 60:02d}"
+                            basso = core.ENCODERS[enc]["range"][0]
+                            alto = qualita.massimo(m, q, basso)
+                            if alto >= q:
+                                return q, False
+                            cur(f"ricodifica: scena difficile a {minuto[0]}", 0.83)
+                            dove = clipdir / "scene"
+                            scene = core.make_clips(p, v["index"], dur, deint, dove, log, abort,
+                                                    inizi=qualita.peggiori(m["scene"], dur), durata=10)
+                            return core.search(enc, scene, anime, dove, log, {}, a.target, fps, abort, intervallo=(basso, alto),
+                                               scena_min=qualita.SCENA_MIN + qualita.MARGINE_SCENA)
+
+                        def scarta(c):
+                            return not da_tenere(c.stat().st_size, peso, a.min_saving, blocked)
+
+                        if a.controllo:
+                            e = qualita.codifica_controllata(codifica, misura, cerca, scarta, q, blocked, bool(r.get("hdr")))
+                        else:
+                            c = codifica(q)
+                            e = qualita.Esito(not scarta(c), q, None, "", 1, "risparmio", c)
+                        new = e.file.stat().st_size
+                        if e.tenere:
+                            encoded = True
+                            if e.stato:  # prima il punteggio, poi il nome finale: un'interruzione non perde l'avviso
+                                qualita.salva(out, e.misura, e.stato, new, p)
+                                riporta(f, e.misura, e.stato)
+                            os.replace(e.file, out)
+                            f.update(action=f"ricodificato {label} (q {e.q})", log_op="ricodifica", encoder=label, q=e.q)
+                            if e.tentativi > 1:
+                                f["detail"] += f" · rifatto per una scena difficile a {minuto[0]}"
+                            if e.stato == qualita.SOTTO:
+                                f["detail"] += f" · qualità sotto il limite a {int(e.misura['istante']) // 60}:{int(e.misura['istante']) % 60:02d}"
+                            elif e.stato == qualita.IGNOTA:
+                                f["detail"] += f" · qualità non misurata ({e.misura['errore']})"
+                        elif e.motivo == "qualità":
+                            f["detail"] += f" · scena rovinata a {minuto[0]}: codifica scartata"
+                        else:
+                            trial = 1 - new / peso
+                            f["trial_saving"] = round(trial, 3)
+                            why = "più grande dell'originale" if trial < 0 else f"sotto la soglia del {a.min_saving:.0%}"
+                            f["detail"] += f" · codifica di prova {trial:+.0%} ({why}): scartata"
+                    shutil.rmtree(clipdir, ignore_errors=True)
                 if not encoded:
                     if a.efficient == "skip" and not da_sistemare:
                         f.update(action="saltato (già efficiente)")
@@ -258,6 +343,12 @@ def main():
             except Exception as e:
                 f.update(state="errore", detail=messaggio(e)[-300:], log_op=f.get("log_op") or "conversione")
                 temporaneo(out, ".part.mkv").unlink(missing_ok=True)
+            finally:
+                for c in candidati:
+                    try:
+                        c.unlink(missing_ok=True)
+                    except OSError as e:  # si cancella al prossimo avvio
+                        print(f"temporaneo non cancellato: {messaggio(e)}", flush=True)
             f["secs"] = round(time.time() - file_t0)
             f["duration"] = locals().get("dur")
 
