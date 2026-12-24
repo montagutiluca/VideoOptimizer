@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import settings
-from analyze import AUDIO_BROWSER
+from analyze import AUDIO_BROWSER, TITOLO_BROWSER, _commento, _lang, audio_pronto, lingue_mute, traccia_predefinita
 from percorsi import messaggio, temporaneo
 
 ROOT = Path(__file__).resolve().parent
@@ -336,18 +336,55 @@ def gpu_decodable(v):
     return True
 
 
-def _audio_sub_args(streams, for_browser=False):
-    """for_browser: tutto cio' che un browser non legge diventa AAC stereo."""
-    args, notes = [], []
-    for i, a in enumerate(s for s in streams if s["codec_type"] == "audio"):
+def _aggiunte(auds):
+    """Tracce da affiancare con un AAC per il browser: quella predefinita, se non si sente, e una per ogni altra lingua muta."""
+    def utile(a):  # uno stereo che non si puo' copiare (WMA, FLAC) diventa AAC comunque: una seconda traccia sarebbe un doppione
+        return a.get("codec_name") not in AUDIO_BROWSER and (a.get("codec_name") in AUDIO_COPY or int(a.get("channels") or 2) > 2)
+    ref = traccia_predefinita(auds)
+    out = [] if audio_pronto(auds) else [ref]
+    for lingua in lingue_mute(auds):
+        if not (out and _lang(out[0]) == lingua):
+            sue = [a for a in auds if _lang(a) == lingua and not _commento(a)]
+            out.append(ref if ref in sue else sue[0])
+    return [a for a in out if utile(a)]
+
+
+def _audio_sub_args(streams, audio="doppio"):
+    """Ritorna (tracce audio da mappare, argomenti, note).
+
+    audio: "aac" = tutto cio' che un browser non legge diventa AAC
+    stereo; "doppio" = una traccia AAC per ogni lingua, davanti, per il browser (suona la prima che conosce), e dietro gli originali.
+    Nel doppio la predefinita resta l'originale: chi la rispetta, come una TV, continua a usare il multicanale.
+    """
+    auds = [s for s in streams if s["codec_type"] == "audio"]
+    ref = traccia_predefinita(auds)
+    order = [(a, audio == "aac", False) for a in auds]  # (traccia, per il browser, aggiunta)
+    if not audio_pronto(auds):
+        order.sort(key=lambda x: x[0] is not ref)  # la predefinita davanti alle altre
+    nuove = _aggiunte(auds) if audio == "doppio" else []
+    if nuove and nuove[0] is ref:
+        order = [(a, True, True) for a in nuove] + [(a, False, False) for a in auds]
+    elif nuove:  # la predefinita si sente gia': le altre lingue vanno dopo, o il browser suonerebbe quelle
+        k = next((i for i, (a, *_) in enumerate(order) if a.get("codec_name") in AUDIO_BROWSER), 0) + 1
+        order[k:k] = [(a, True, True) for a in nuove]
+    maps, args, notes = [], [], []
+    for i, (a, for_browser, aggiunta) in enumerate(order):
+        maps += ["-map", f"0:{a['index']}"]
         c = a.get("codec_name", "")
         ch = int(a.get("channels") or 2)
+        if aggiunta:
+            args += [f"-metadata:s:a:{i}", f"title={TITOLO_BROWSER}", f"-disposition:a:{i}", "0"]
+        elif nuove and a is ref:
+            args += [f"-disposition:a:{i}", "default"]
         if c in (AUDIO_BROWSER if for_browser else AUDIO_COPY):
             args += [f"-c:a:{i}", "copy"]
             notes.append(f"{c} copiato")
-        elif for_browser:
+            continue
+        for k in ("BPS", "BPS-eng"):  # il bitrate scritto nei metadati e' quello della traccia di partenza
+            args += [f"-metadata:s:a:{i}", f"{k}="]
+        if for_browser:
             args += [f"-c:a:{i}", "aac", f"-ac:a:{i}", str(min(ch, 2)), f"-b:a:{i}", "192k"]
-            notes.append(f"{c} -> AAC 192k" + (" stereo" if ch > 2 else ""))
+            notes.append(f"{c} -> AAC 192k" + (" stereo" if ch > 2 else "") + (" aggiunto" if aggiunta else ""))
         elif ch > 2:
             args += [f"-c:a:{i}", "eac3", f"-b:a:{i}", "640k"]
             notes.append(f"{c} -> E-AC-3 640k")
@@ -356,16 +393,18 @@ def _audio_sub_args(streams, for_browser=False):
             notes.append(f"{c} -> AAC 256k")
     for i, s in enumerate(s for s in streams if s["codec_type"] == "subtitle"):
         args += [f"-c:s:{i}", "srt" if s.get("codec_name") == "mov_text" else "copy"]
-    return args, notes
+        if s.get("lingua_indicata"):
+            args += [f"-metadata:s:s:{i}", f"language={s['tags']['language']}"]
+    return maps, args, notes
 
 
-def _maps(vidx):
-    return ["-map", f"0:{vidx}", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+def _maps(vidx, audio_maps):
+    return ["-map", f"0:{vidx}", *audio_maps, "-map", "0:s?", "-map", "0:t?",
             "-map_metadata", "0", "-map_chapters", "0"]
 
 
 def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc="nvenc", anime=False,
-                for_browser=False):
+                audio="doppio"):
     """Codifica completa in MKV (NVENC, Quick Sync o x265). Scrive su un file .part e lo rinomina solo a fine lavoro.
 
     Con NVENC, se il formato lo permette, decodifica e conversione restano sulla GPU (NVDEC + filtri CUDA):
@@ -374,7 +413,7 @@ def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc
     """
     v = main_video(info)
     dur = float(info["format"].get("duration") or 0)
-    a_args, notes = _audio_sub_args(info["streams"], for_browser)
+    a_maps, a_args, notes = _audio_sub_args(info["streams"], audio)
     part = temporaneo(dst, ".part.mkv")
     color = []
     for k, flag in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc"), ("color_space", "-colorspace")):
@@ -383,7 +422,7 @@ def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc
             color += [flag, val]
 
     def build(hw):
-        args = _base_input(src, hw) + _maps(v["index"])
+        args = _base_input(src, hw) + _maps(v["index"], a_maps)
         vargs = video_args(enc, q, anime)
         if hw:
             i = vargs.index("-pix_fmt")
@@ -407,13 +446,13 @@ def full_encode(src, dst, info, q, deint, log, on_progress=None, abort=None, enc
     raise RuntimeError(f"codifica fallita (exit {code}), vedi {log}")
 
 
-def remux(src, dst, info, log, on_progress=None, abort=None, for_browser=False):
+def remux(src, dst, info, log, on_progress=None, abort=None, audio="doppio"):
     """Copia le tracce in un MKV senza ricodificare il video (audio incompatibile convertito)."""
     v = main_video(info)
     dur = float(info["format"].get("duration") or 0)
-    a_args, notes = _audio_sub_args(info["streams"], for_browser)
+    a_maps, a_args, notes = _audio_sub_args(info["streams"], audio)
     part = temporaneo(dst, ".part.mkv")
-    args = _base_input(src) + _maps(v["index"]) + ["-c:v", "copy"] + a_args + opt_tag("remux") + \
+    args = _base_input(src) + _maps(v["index"], a_maps) + ["-c:v", "copy"] + a_args + opt_tag("remux") + \
         ["-c:t", "copy", "-max_muxing_queue_size", "4096", "-f", "matroska", str(part)]
     code, dt = run_progress(args, dur, on_progress, log, abort)
     if code != 0:

@@ -20,6 +20,7 @@ from pathlib import Path
 import settings
 from percorsi import esteso, normale
 
+DISCHI = {".iso"}
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 DB_PATH = DATA / "inventory.db"
@@ -41,6 +42,8 @@ def open_db():
             size INTEGER, mtime REAL,
             probe TEXT, error TEXT, scanned_at REAL, seen_at REAL)"""
     )
+    # Le immagini di dischi non sono video: si elencano a parte, senza leggerle.
+    con.execute("CREATE TABLE IF NOT EXISTS dischi (path TEXT PRIMARY KEY, library TEXT, root TEXT, size INTEGER, seen_at REAL)")
     return con
 
 
@@ -94,12 +97,16 @@ def main():
             continue
         reached.append(root)
         n = 0
-        for p in walk(root, exts, cfg["skip_dirs"]):
-            n += 1
+        for p in walk(root, exts | DISCHI, cfg["skip_dirs"]):
+            disco = Path(p).suffix.lower() not in exts
+            n += not disco
             try:
                 st = os.stat(esteso(p))
             except OSError as e:
                 print(f"  ! {p}: {e}", flush=True)
+                continue
+            if disco:
+                con.execute("INSERT OR REPLACE INTO dischi VALUES(?,?,?,?,?)", (p, lib["name"], root, st.st_size, run_started))
                 continue
             prev = known.get(p)
             con.execute(
@@ -121,8 +128,10 @@ def main():
     for root in reached:
         gone += con.execute("DELETE FROM files WHERE root=? AND (seen_at IS NULL OR seen_at < ?)",
                             (root, run_started)).rowcount
+        con.execute("DELETE FROM dischi WHERE root=? AND seen_at < ?", (root, run_started))
     q = ",".join("?" * len(configured)) or "''"
     gone += con.execute(f"DELETE FROM files WHERE root NOT IN ({q})", configured).rowcount
+    con.execute(f"DELETE FROM dischi WHERE root NOT IN ({q})", configured)
     con.commit()
     print(f"\nTotale: {total_found} file, da analizzare: {len(todo)}, rimossi dall'inventario: {gone}", flush=True)
 

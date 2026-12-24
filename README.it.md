@@ -12,8 +12,10 @@ Pensato per chi tiene i video su un NAS e li guarda su una TV in riproduzione di
 
 - **Analisi** di una cartella o dell'intero archivio: compatibilità con la TV, risparmio stimato, azione consigliata per ogni file.
 - **Conversione da A a B** con più codifiche in parallelo (fino a 4 NVENC + 1 Quick Sync) e decodifica sulla GPU. La cartella di origine viene solo letta.
-- **Qualità misurata**: 3 spezzoni per file, ricerca binaria del parametro di qualità con VMAF; se la codifica non fa risparmiare almeno il 10%, il file viene solo rimuxato in MKV.
-- **Audio degli anime per il browser**: nelle cartelle di anime e cartoni AC-3, E-AC-3 e DTS diventano AAC stereo, perché nel browser resterebbero muti. Film e serie TV tengono l'audio originale.
+- **Qualità misurata**: 3 spezzoni per file, ricerca binaria del parametro di qualità con VMAF; se la codifica di un file già compatibile non fa risparmiare almeno il 10%, il file viene solo rimuxato in MKV.
+- **Audio degli anime per il browser**: nelle cartelle di anime e cartoni AC-3, E-AC-3 e DTS diventano AAC stereo, perché nel browser resterebbero muti.
+- **Prima la compatibilità, poi il peso**: ogni file deve andare bene per la TV e per il browser. I video che uno dei due non legge (DivX, MPEG-2, WMV, H.264 a 10 bit) si ricodificano sempre, anche se il file non diventa più leggero; film e serie con audio AC-3 o DTS ricevono una traccia AAC stereo davanti all'originale. Se il file ha più lingue, ognuna riceve la sua, così nel browser si può scegliere. La colonna **Browser** e `data/browser.csv` elencano che cosa manca.
+- **Lingua dei sottotitoli**: quando un file non la dichiara la scansione lo segnala, e **Lingua sottotitoli…** permette di indicarla guardando le prime righe. Il file resta com'è: la lingua si scrive nell'MKV alla conversione.
 - **Verifica** dei file prodotti (leggibilità e durata) e **sostituzione degli originali**, che vanno nel Cestino.
 - **Archivio**: scansione incrementale delle librerie, report HTML, lista Excel dei video a bassa risoluzione da sostituire.
 - **Registro** delle conversioni (spazio risparmiato, tempi, esiti) apribile in Excel.
@@ -80,6 +82,9 @@ Con 4 codifiche NVENC p5 in parallelo e decodifica sulla GPU: circa 1.300 fps in
 | `convert.py` | Conversione da A a B in parallelo (processo separato) |
 | `ciclo.py` | Analisi dell'origine, verifica, sostituzione degli originali |
 | `percorsi.py` | Percorsi oltre 260 caratteri e nomi di file particolari |
+| `lista_browser.py` | Elenco dei file non adatti al browser (`data/browser.csv`) |
+| `elenco_app.py` | Consegna ad [Anime List Manager](https://github.com/Holycleric/AnimeListManager) i problemi nel browser e le lingue delle tracce: in `config.json` si indica la cartella dei dati dell'app in `cartella_app` |
+| `tests/` | Test: `python -m unittest discover tests` |
 | `registro.py` | Registro delle conversioni (`registro_conversioni.csv`) |
 | `analyze.py` | Regole di compatibilità, modello di stima, azioni |
 | `scan_library.py`, `build_report.py`, `make_sd_list.py`, `aggiorna_archivio.py` | Scansione dell'archivio, report HTML, lista SD |

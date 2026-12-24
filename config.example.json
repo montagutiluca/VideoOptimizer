@@ -1,5 +1,6 @@
 {
   "ffprobe": "",
+  "cartella_app": "",
   "nvenc_preset": "p5",
   "workers": 12,
   "libraries": [],

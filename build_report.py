@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import settings
-from analyze import TV_NAME, load_all
+from analyze import TV_NAME, load_all, load_dischi
 
 ROOT = Path(__file__).resolve().parent
 GB = 1024 ** 3
@@ -19,6 +19,7 @@ TB = 1024 ** 4
 FAMILIES = ["H.264", "HEVC", "MPEG-4 (DivX/Xvid)", "MPEG-2", "VC-1 / WMV", "AV1", "VP9", "Altro"]
 ACTIONS = [
     ("Ricodificare: incompatibile con la TV", "critical"),
+    ("Ricodificare: incompatibile con il browser", "s2"),
     ("Ricodificare: forte risparmio", "s1"),
     ("Ricodificare: risparmio medio", "s3"),
     ("Solo audio/contenitore (remux)", "s7"),
@@ -130,6 +131,16 @@ def main():
     for r in rows:
         act_groups[r["library"]][r["action"]] += r["size"]
 
+    # ---- visione dal browser
+    brw_states = ("pronto", "audio o contenitore", "da ricodificare", "da gestire a mano")
+    brw = {lib: Counter() for lib in libs}
+    for r in rows:
+        brw[r["library"]][r["browser"]] += 1
+    for _, lib, _ in load_dischi():
+        brw.setdefault(lib, Counter())["da gestire a mano"] += 1
+    browser_table = "\n".join(f"<tr><td>{e(lib)}</td>" + "".join(f"<td class=n>{fmt_int(cnt[k])}</td>" for k in brw_states) + "</tr>"
+                              for lib, cnt in brw.items())
+
     # ---- problemi di compatibilita'
     issue_count, issue_size = Counter(), Counter()
     warn_count, warn_size = Counter(), Counter()
@@ -156,12 +167,12 @@ def main():
     csv_path = ROOT / "data" / "inventario.csv"
     cols = ["library", "path", "size", "duration", "container", "vcodec", "profile", "width", "height", "res",
             "bitdepth", "fps", "hdr", "video_kbps", "audio_kbps", "overall_kbps", "audio", "subs", "status",
-            "issues", "warnings", "action", "target_kbps", "saving_bytes", "audio_saving_bytes", "error"]
+            "issues", "warnings", "action", "target_kbps", "saving_bytes", "audio_saving_bytes", "error", "browser", "browser_why"]
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
         wr = csv.writer(f, delimiter=";")
         wr.writerow(cols)
         for r in sorted(rows, key=lambda r: (r["library"], r["path"])):
-            wr.writerow([" | ".join(r.get(c) or []) if c in ("issues", "warnings") else r.get(c, "") for c in cols])
+            wr.writerow([" | ".join(r.get(c) or []) if c in ("issues", "warnings", "browser_why") else r.get(c, "") for c in cols])
 
     now = dt.datetime.now().strftime("%d/%m/%Y %H:%M")
     cfg = settings.load_config()
@@ -196,7 +207,7 @@ def main():
         audio_saving=fmt_size(audio_saving), lossless_n=fmt_int(lossless_n),
         nvenc_h=fmt_int(round(enc_nvenc_h)), x265_h=fmt_int(round(enc_x265_h)),
         nvenc_d=fmt_time(enc_nvenc_h), x265_d=fmt_time(enc_x265_h),
-        lib_table=lib_table,
+        lib_table=lib_table, browser_table=browser_table,
         codec_legend=legend(fams_present, fam_colors), codec_bars=stacked_rows(codec_groups, fams_present, fam_colors),
         res_legend=legend(res_keys, res_colors), res_bars=stacked_rows(res_groups, res_keys, res_colors),
         act_legend=legend(act_keys, act_colors), act_bars=stacked_rows(act_groups, act_keys, act_colors),
@@ -329,6 +340,12 @@ code {{ background:var(--grid); padding:1px 5px; border-radius:4px; font-size:13
 </ul>
 <p class="note">Se in futuro aggiungi un lettore recente (es. Google TV Streamer, Fire TV 4K Max, Apple TV 4K del 2022 in poi), AV1 diventerebbe un'opzione e farebbe risparmiare un altro 20-30%. Rimanere su HEVC adesso non preclude nulla.</p>
 </div>
+
+<h2>Visione dal browser</h2>
+<div class="card"><p class="note">Numero di file. Il browser non transcodifica: apre H.264 a 8 bit e HEVC in MKV o MP4 e sente AAC e MP3.
+"Audio o contenitore" si sistema senza ricodificare le immagini. L'elenco completo è in <code>data/browser.csv</code>.</p>
+<table><tr><th>Libreria</th><th class=n>Pronti</th><th class=n>Audio o contenitore</th><th class=n>Da ricodificare</th><th class=n>A mano</th></tr>
+{browser_table}</table></div>
 
 <h2>Compatibilità con la TV</h2>
 <div class="tiles">

@@ -30,12 +30,10 @@ stato/
 
 # --- Dati dell'archivio e file generati: rigenerabili con "Aggiorna scansione e report",
 #     e contengono i nomi dei file del NAS
-data/inventory.db
-data/inventario.csv
+data/
 report.html
 
 # --- Dati personali di lavoro
-data/lista_SD.xlsx
 registro_conversioni.csv
 
 # --- Collegamento con percorsi assoluti di questo PC

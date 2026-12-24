@@ -13,6 +13,9 @@ Uso:  python convert.py --src A --dst B [--no-recursive] [--efficient remux|copy
                         [--target 95] [--min-saving 0.10] [--content auto|animation|live]
                         [--no-extras] [--full-vmaf] [--parallel 2]
 
+La compatibilita' con TV e browser viene prima del peso: un video che uno dei due non legge si ricodifica sempre,
+anche se non diventa piu' leggero; solo tra file compatibili si guarda quanto spazio si risparmia.
+
 Con --parallel N lavorano N file alla volta: le GeForce recenti reggono piu' sessioni NVENC
 (misurato: 2 in parallelo = +35-45% di velocita' complessiva, 3 = +55-65% fino al 1080p).
 """
@@ -26,7 +29,8 @@ from pathlib import Path
 
 import core
 import registro
-from analyze import analyze_row, browser_audio
+import sottotitoli
+from analyze import REGOLE, analyze_row, audio_mode, non_pronto
 from percorsi import esteso, messaggio, normale, temporaneo
 
 ENC_LABEL = {"nvenc": "NVENC", "qsv": "Quick Sync", "x265": "x265"}
@@ -39,6 +43,19 @@ def guess_content(path, mode):
         return mode
     low = str(path).lower()
     return "animation" if any(h in low for h in ANIME_HINTS) else "live"
+
+
+def da_tenere(new, old, min_saving, video_blocked):
+    """La codifica si tiene se fa risparmiare abbastanza, oppure se l'originale non si puo' leggere."""
+    return video_blocked or new <= old * (1 - min_saving)
+
+
+def gia_valido(out, content):
+    """Un file gia' in destinazione si tiene solo se si legge e va bene per TV e browser; altrimenti si rifa'."""
+    try:
+        return non_pronto(normale(out), content, core.probe(out)) is None
+    except Exception:
+        return False
 
 
 def human(b):
@@ -75,7 +92,7 @@ def main():
         stray.unlink(missing_ok=True)
 
     # ---- elenco file
-    st.set(force=True, job="convert", state="in corso", src=src_txt, dst=dst_txt, started=time.time(),
+    st.set(force=True, job="convert", state="in corso", src=src_txt, dst=dst_txt, started=time.time(), rules=REGOLE,
            message="Elenco dei file...", files=[], current=None, options=vars(a))
     videos, extras = core.list_files(src, not a.no_recursive, EXTRA_EXT)
     files = []
@@ -142,6 +159,14 @@ def main():
                     tot["saved"] += f["size"] - f["out_size"]
                 publish(force=True)
 
+    def controlla(out, info, content):
+        """Durata e leggibilita', e che il risultato si veda e si senta anche nel browser."""
+        nuovo = core.verify_output(out, info)
+        manca = non_pronto(normale(out), content, nuovo)
+        if manca:
+            out.unlink()
+            raise RuntimeError(f"ancora non adatto al browser: {manca}")
+
     def process(slot, i):
         p = videos[i]
         f = files[i]
@@ -155,14 +180,14 @@ def main():
                                   "slot": slot, "enc": ENC_LABEL[slot_enc[slot]]}
                 publish()
 
-        if out.exists():
+        if out.exists() and gia_valido(out, guess_content(normale(p), a.content)):
             f.update(state="già presente", out_size=out.stat().st_size, action="saltato")
         else:
             f["state"] = "in corso"
             try:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 cur("analisi", 0.01)
-                info = core.probe(p)
+                info = sottotitoli.completa(core.probe(p))
                 v = core.main_video(info)
                 dur = float(info["format"].get("duration") or 0)
                 fps = core.parse_fps(v)
@@ -171,7 +196,9 @@ def main():
                 r = analyze_row(normale(p), "", content, p.stat().st_size, json.dumps(info), None)
                 f["detail"] = f"{r.get('vcodec')} {r.get('res')} · {r.get('video_kbps')} kbps"
                 encoded = False
-                for_browser = browser_audio(normale(p), content)
+                audio = audio_mode(normale(p), content)
+                blocked = r.get("video_blocked", False)
+                da_sistemare = r["action"].startswith("Solo audio")
                 if r["action"].startswith("Lasciare") and p.suffix.lower() == ".mkv":
                     # gia' MKV ed efficiente (o gia' prodotto da VideoOptimizer): nessun file in uscita
                     f.update(action="nessuna modifica (già a posto)", state="completato", out_size=None)
@@ -196,10 +223,10 @@ def main():
                     def prog(frac, enc_fps):
                         cur(f"codifica {label} q {q} · {enc_fps:.0f} fps", 0.2 + 0.75 * frac)
                     core.full_encode(p, out, info, q, deint, log, prog, abort, enc=enc, anime=anime,
-                                     for_browser=for_browser)
-                    core.verify_output(out, info)
+                                     audio=audio)
+                    controlla(out, info, content)
                     new = out.stat().st_size
-                    if new <= p.stat().st_size * (1 - a.min_saving):
+                    if da_tenere(new, p.stat().st_size, a.min_saving, blocked):
                         encoded = True
                         f.update(action=f"ricodificato {label} (q {q})", log_op="ricodifica", encoder=label, q=q)
                         if a.full_vmaf:
@@ -214,16 +241,16 @@ def main():
                         why = "più grande dell'originale" if trial < 0 else f"sotto la soglia del {a.min_saving:.0%}"
                         f["detail"] += f" · codifica di prova {trial:+.0%} ({why}): scartata"
                 if not encoded:
-                    if a.efficient == "skip":
+                    if a.efficient == "skip" and not da_sistemare:
                         f.update(action="saltato (già efficiente)")
-                    elif a.efficient == "copy":
+                    elif a.efficient == "copy" and not da_sistemare:
                         out = dst / p.relative_to(src)
                         shutil.copy2(p, out)
                         f.update(action="copiato", log_op="copia")
                     else:
                         cur("remux in MKV", 0.5)
-                        core.remux(p, out, info, log, lambda fr, _: cur("remux in MKV", fr), abort, for_browser)
-                        core.verify_output(out, info)
+                        core.remux(p, out, info, log, lambda fr, _: cur("remux in MKV", fr), abort, audio)
+                        controlla(out, info, content)
                         f.update(action="remux in MKV", log_op="remux")
                 f["out_size"] = out.stat().st_size if out.exists() else None
                 f["out_path"] = normale(out) if out.exists() else None

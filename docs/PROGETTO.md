@@ -17,7 +17,7 @@ Ogni file finale deve essere riproducibile in **riproduzione diretta** da una TV
 ### Vincoli fissi
 - **Gli originali non si toccano** finché l'utente non preme "Sostituisci originali", e solo dopo una verifica senza errori. Fino a quel momento si lavora da A (origine, solo lettura) a B (destinazione).
 - **Tutti i file in uscita sono MKV.**
-- Si ricodifica solo se il risparmio è **almeno il 10% e almeno 30 MB** (soglia modificabile).
+- Un file che la TV o il browser non leggono si converte sempre. Tra quelli compatibili si ricodifica solo se il risparmio è **almeno il 10% e almeno 30 MB** (soglia modificabile).
 - Gli originali sostituiti vanno nel **Cestino**, non vengono eliminati definitivamente.
 
 ---
@@ -54,8 +54,8 @@ Le regole di compatibilità seguono il profilo predefinito di una **TV Samsung d
 - **Pipeline su GPU:** decodifica `-hwaccel cuda -hwaccel_output_format cuda`, conversione con `scale_cuda=format=p010le`, deinterlacciamento `bwdif_cuda`. Per H.264 10 bit, DivX `msmpeg4`, 4:2:2 o in caso di errore il file viene rifatto con la decodifica sulla CPU.
 - **Deinterlacciamento:** `bwdif` quando `field_order` è tt, bb, tb o bt.
 - **Timestamp:** AVI, MPG, VOB, TS e M2TS ricevono `-fflags +genpts`.
-- **Audio:** si copiano AAC, AC3, E-AC-3, MP3, MP2, DTS e Vorbis; gli altri diventano E-AC-3 640k (più di 2 canali) o AAC 256k.
-- **Sottotitoli:** `mov_text` diventa SRT, gli altri si copiano; allegati, capitoli e metadati restano.
+- **Audio originale:** si copiano AAC, AC3, E-AC-3, MP3, MP2, DTS e Vorbis; gli altri diventano E-AC-3 640k (più di 2 canali) o AAC 256k.
+- **Sottotitoli:** `mov_text` diventa SRT, gli altri si copiano; allegati, capitoli e metadati restano. Se la lingua manca ed è stata indicata con «Lingua sottotitoli…» (`sottotitoli.py`, scelte in `data/lingue_sottotitoli.json`, legate a dimensione e durata del file), si scrive nell'MKV.
 - **Etichetta:** ogni MKV prodotto porta il tag `VIDEOOPTIMIZER=<encoder q / remux> <data>`. Alla rilettura il file risulta "già ottimizzato" e non viene più rielaborato.
 - **Scrittura sicura:** il file si scrive come `.part.mkv` e si rinomina a fine lavoro; poi si controlla che sia leggibile e che la durata coincida con l'originale (scarto massimo 2 s o 1%).
 
@@ -70,7 +70,7 @@ Le regole di compatibilità seguono il profilo predefinito di una **TV Samsung d
 - **Verifica facoltativa** sul file intero, su 1 fotogramma ogni 5.
 
 ### Quando la codifica di prova viene scartata
-Un solo valore di qualità vale per tutto il file. Se uno spezzone contiene una scena molto difficile (buio con grana o pioggia, molto movimento), per tenerlo a VMAF 95 serve una qualità alta anche nelle scene facili, e il file può risultare **più grande dell'originale**. In quel caso la codifica viene scartata e si fa solo il remux: la colonna Note riporta "codifica di prova −22% (più grande dell'originale): scartata". Nessun file più grande dell'originale viene mai tenuto.
+Un solo valore di qualità vale per tutto il file. Se uno spezzone contiene una scena molto difficile (buio con grana o pioggia, molto movimento), per tenerlo a VMAF 95 serve una qualità alta anche nelle scene facili, e il file può risultare **più grande dell'originale**. In quel caso la codifica viene scartata e si fa solo il remux: la colonna Note riporta "codifica di prova −22% (più grande dell'originale): scartata". Un file più grande dell'originale si tiene solo se l'originale non è compatibile con la TV o con il browser.
 
 ---
 
@@ -107,13 +107,27 @@ Modello calibrato su 30 file reali (NVENC HEVC 10 bit, VMAF ≥ 95).
 6. **Validazione:** sul campione stimati 10,2 GB risparmiati contro 10,1 GB reali, errore medio del 7% per file.
 
 ### Azione consigliata (prima condizione vera)
-1. Tag `VIDEOOPTIMIZER` → **Lasciare, già ottimizzato**.
-2. Problema bloccante → **Ricodificare, incompatibile**.
-3. Dolby Vision → **Lasciare** (da gestire a parte).
-4. Risparmio ≥ 25% e ≥ 150 MB → **Ricodificare, forte risparmio**.
+La compatibilità si controlla sempre per prima, anche nei file già elaborati; il peso conta solo tra file compatibili.
+
+1. Video che la TV o il browser non leggono → **Ricodificare, incompatibile**, anche senza risparmio e anche con il tag.
+2. Dolby Vision → **remux** se manca solo l'audio, altrimenti **Lasciare** (da gestire a parte).
+3. Tag `VIDEOOPTIMIZER` → **remux** se audio o contenitore non vanno bene, altrimenti **Lasciare, già ottimizzato**.
+4. Risparmio ≥ 25% e ≥ 150 MB → **Ricodificare, forte risparmio**; l'audio si sistema nello stesso passaggio.
 5. Risparmio ≥ 10% e ≥ 30 MB → **Ricodificare, risparmio medio**.
-6. Altri problemi (audio, contenitore) → **Remux**.
+6. Audio o contenitore non adatti → **Remux**.
 7. Altrimenti → **Lasciare, già efficiente**.
+
+### Compatibilità con il browser
+Vale sempre, insieme a quella con la TV: non c'è un profilo da scegliere.
+
+- **Il browser apre** H.264 a 8 bit 4:2:0, HEVC Main e Main 10, VP8, VP9 e AV1 in MKV, MP4 o WebM; sente AAC e MP3.
+- **La compatibilità viene prima del peso:** un video che la TV o il browser non leggono si ricodifica sempre, anche se il risultato è più grande e anche se ha già l'etichetta `VIDEOOPTIMIZER` (un remux può contenere ancora DivX).
+- **Audio di film e serie:** AAC stereo 192k come prima traccia e originale dietro. Il browser suona la prima traccia che conosce; la predefinita resta l'originale, per la TV.
+- **Più lingue:** ogni lingua senza una traccia che il browser sente (commenti esclusi) riceve il suo AAC stereo, titolo «Stereo (browser)», subito dopo la traccia già ascoltabile. Un file così resta «pronto», ma viene rifatto senza ricodificare il video.
+- **Lingua:** se la prima traccia che il browser conosce non è nella lingua di quella predefinita, l'audio è da sistemare.
+- **Verifica:** un risultato che nel browser non si vede o non si sente è un errore, quindi non può sostituire l'originale.
+- **File già in destinazione:** si salta solo se va bene per entrambi, altrimenti si rifà.
+- **ISO:** non si convertono; finiscono in `data/browser.csv` come "da gestire a mano".
 
 ### Tipo di contenuto
 Nell'archivio lo decide la libreria. Nella conversione, in automatico, un file è animazione se il percorso contiene `cartoni`, `anime`, `animazione`, `cartoon` o `manga`.

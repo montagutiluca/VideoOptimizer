@@ -20,7 +20,8 @@ from pathlib import Path
 
 import core
 import registro
-from analyze import analyze_row
+import sottotitoli
+from analyze import REGOLE, analyze_row, non_pronto
 from convert import EXTRA_EXT, guess_content
 from percorsi import MAX_PERCORSO, esteso, messaggio, normale, temporaneo
 
@@ -33,6 +34,11 @@ def carica():
         return json.loads(FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def attuale(d):
+    """Vero se analisi o conversione sono state fatte con le regole di oggi."""
+    return bool(d) and d.get("rules") == REGOLE
 
 
 def salva(an):
@@ -83,11 +89,13 @@ def analizza_origine(src, recursive=True, content_mode="auto", progress=None):
                 "duration": r.get("duration"), "action": r["action"].replace("gia'", "già"),
                 "category": categoria(r["action"], p.suffix.lower()),
                 "est_saving": r.get("saving_bytes", 0) if r["action"].startswith("Ricodificare") else 0,
-                "error": err or "", "audio": r.get("audio", "")}
+                "error": err or "", "audio": r.get("audio", ""),
+                "browser": r["browser"], "browser_why": ", ".join(r.get("browser_why") or []),
+                "lingue_mute": r.get("lingue_mute", []), "subs_und": sottotitoli.senza_lingua(info, {})}
 
     with ThreadPoolExecutor(8) as ex:
         files = list(ex.map(one, videos))
-    an = {"src": src_txt, "recursive": recursive, "scanned_at": time.time(), "files": files,
+    an = {"src": src_txt, "rules": REGOLE, "recursive": recursive, "scanned_at": time.time(), "files": files,
           "dst": None, "verified_at": None, "verify_ok": False, "replaced_at": None}
     salva(an)
     return an
@@ -125,6 +133,9 @@ def verifica_destinazione(an, dst, conv_status=None, progress=None):
             d_in = float(f.get("duration") or 0)
             if d_in and abs(d_in - d_out) > max(2.0, d_in * 0.01):
                 raise RuntimeError(f"durata diversa ({d_out:.0f} s invece di {d_in:.0f} s)")
+            manca = non_pronto(normale(out), "live", info)
+            if manca:
+                raise RuntimeError(f"ancora non adatto al browser: {manca}")
             f.update(out_rel=str(out.relative_to(dst)), out_size=out.stat().st_size, out_codec=v.get("codec_name", ""),
                      out_check="ok")
             ok += 1

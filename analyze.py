@@ -20,6 +20,11 @@ AUDIO_OK = {"aac", "ac3", "eac3", "mp3", "mp2", "mp1", "vorbis", "wmav1", "wmav2
 AUDIO_NO = {"truehd", "mlp"}
 # Audio che anche i browser riproducono: AC-3, E-AC-3 e DTS nel browser restano muti.
 AUDIO_BROWSER = {"aac", "mp3"}
+# Ogni file deve andare bene sia per la TV sia per il browser, senza transcodifica: prima si controlla questo, poi il peso.
+REGOLE = 3   # cambia quando cambiano le regole: analisi e conversioni fatte con quelle vecchie non valgono piu'
+VIDEO_BROWSER = {"h264", "hevc", "vp8", "vp9", "av1"}
+EXT_BROWSER = {"mkv", "mp4", "m4v", "mov", "webm"}
+TITOLO_BROWSER = "Stereo (browser)"   # traccia AAC aggiunta davanti all'originale
 ANIME_DIRS = ("cartoni", "anime", "cartoon", "manga")
 FILM_DIRS = {"film", "telefilm", "serie tv"}
 SUB_OK = {"subrip", "srt", "text", "mov_text", "microdvd", "webvtt"}
@@ -149,6 +154,50 @@ def browser_audio(path, content):
     return content == "animation"
 
 
+def audio_mode(path, content):
+    """Come trattare l'audio: "aac" = tutto in AAC stereo, "doppio" = AAC davanti e originale dietro."""
+    return "aac" if browser_audio(path, content) else "doppio"
+
+
+def _commento(a):
+    title = ((a.get("tags") or {}).get("title") or "").lower()
+    return bool((a.get("disposition") or {}).get("comment")) or "comment" in title
+
+
+def traccia_predefinita(auds):
+    return next((a for a in auds if (a.get("disposition") or {}).get("default")), auds[0] if auds else None)
+
+
+def audio_pronto(auds):
+    """Vero se nel browser si sente la traccia giusta: suona la prima che conosce, qualunque sia la predefinita."""
+    ref = traccia_predefinita(auds)
+    suonata = next((a for a in auds if a.get("codec_name") in AUDIO_BROWSER), None)
+    if ref is None or suonata is ref:
+        return True
+    if suonata is None or _commento(suonata):
+        return False
+    if (suonata.get("tags") or {}).get("title") == TITOLO_BROWSER:
+        return True
+    return ref.get("codec_name") not in AUDIO_BROWSER and _lang(suonata) == _lang(ref) != "und"
+
+
+def lingue_mute(auds):
+    """Lingue che nel browser non si possono ascoltare: nessuna loro traccia, commenti a parte, e' leggibile."""
+    vere = [a for a in auds if not _commento(a)]
+    sentite = {_lang(a) for a in vere if a.get("codec_name") in AUDIO_BROWSER}
+    return [x for x in dict.fromkeys(_lang(a) for a in vere) if x not in sentite]
+
+
+def video_browser(v):
+    """Vero se un browser apre questo video: H.264 8 bit 4:2:0, HEVC Main e Main 10, VP8, VP9, AV1."""
+    vc, prof, pf = v.get("codec_name"), v.get("profile") or "", v.get("pix_fmt") or ""
+    if vc not in VIDEO_BROWSER or "422" in pf or "444" in pf or "4:2:2" in prof or "4:4:4" in prof:
+        return False
+    if vc == "h264":
+        return _bitdepth(v) == 8 and "10" not in prof
+    return vc != "hevc" or (_bitdepth(v) <= 10 and "Rext" not in prof)
+
+
 def analyze_row(path, library, content, size, probe_json, error):
     r = {"path": path, "library": library, "content": content, "size": size or 0,
          "ext": Path(path).suffix.lower().lstrip("."), "error": error}
@@ -156,6 +205,7 @@ def analyze_row(path, library, content, size, probe_json, error):
         r["status"] = "Errore lettura"
         r["action"] = "Da controllare (illeggibile)"
         r["issues"] = [error or "nessun dato"]
+        r["browser"] = "da gestire a mano"
         return r
     d = json.loads(probe_json)
     fmt = d.get("format", {})
@@ -173,7 +223,8 @@ def analyze_row(path, library, content, size, probe_json, error):
     issues, warns = [], []
 
     if not vids:
-        r.update(status="Errore lettura", action="Da controllare (nessuna traccia video)", issues=["nessuna traccia video"])
+        r.update(status="Errore lettura", action="Da controllare (nessuna traccia video)", issues=["nessuna traccia video"],
+                 browser="da gestire a mano")
         return r
     v = vids[0]
     vc = v.get("codec_name", "?")
@@ -325,12 +376,27 @@ def analyze_row(path, library, content, size, probe_json, error):
     tags = {k.upper(): v for k, v in (fmt.get("tags") or {}).items()}
     r["optimized_tag"] = tags.get(OPT_TAG, "")
     mute = browser_audio(path, content) and any(a.get("codec_name") not in AUDIO_BROWSER for a in auds)
-    if r["optimized_tag"] and mute:  # convertito prima di questa regola: si rifa' solo l'audio
+    why = []
+    if not video_browser(v):
+        why.append(f"video {r['vfamily'] if r['vfamily'] != 'Altro' else vc}" + (f" {depth} bit" if depth > 8 else ""))
+    if ext not in EXT_BROWSER:
+        why.append(f"contenitore .{ext}")
+    if not audio_pronto(auds):
+        why.append("audio " + str(default_a.get("codec_name")))
+    r["browser_why"] = why
+    r["browser"] = "da ricodificare" if not video_browser(v) else ("audio o contenitore" if why else "pronto")
+    r["lingue_mute"] = lingue_mute(auds)
+    mute = mute or bool(why) or bool(r["lingue_mute"])
+    # Il video non si legge: si ricodifica anche se il file non diventa piu' leggero.
+    r["video_blocked"] = bool(video_blocking) or not video_browser(v)
+    if r["video_blocked"]:  # anche con l'etichetta: un remux puo' contenere ancora DivX
+        action = "Ricodificare: incompatibile con " + ("la TV" if video_blocking else "il browser")
+    elif dv_profile and mute:  # la base HDR10 si vede: manca solo l'audio
+        action = "Solo audio/contenitore (remux)"
+    elif r["optimized_tag"] and mute:  # convertito prima di questa regola: si rifa' solo l'audio
         action = "Solo audio/contenitore (remux)"
     elif r["optimized_tag"]:  # file prodotto da VideoOptimizer: non si rielabora
         action = "Lasciare: gia' ottimizzato"
-    elif video_blocking:
-        action = "Ricodificare: incompatibile con la TV"
     elif dv_profile:
         action = "Lasciare: Dolby Vision (da gestire a parte)"
     elif pct >= 0.25 and r["saving_bytes"] >= 150 * 1024**2:
@@ -345,8 +411,27 @@ def analyze_row(path, library, content, size, probe_json, error):
     return r
 
 
+def non_pronto(path, content, info):
+    """Che cosa impedisce ancora la visione nel browser, oppure None."""
+    r = analyze_row(str(path), "", content, 0, json.dumps(info), None)
+    if r["browser"] != "pronto":
+        return ", ".join(r.get("browser_why") or r["issues"])
+    return f"lingue senza audio {', '.join(r['lingue_mute'])}" if r["lingue_mute"] else None
+
+
 def load_all():
     con = sqlite3.connect(DB_PATH)
     rows = con.execute("SELECT path, library, content, size, probe, error FROM files WHERE scanned_at IS NOT NULL").fetchall()
     con.close()
     return [analyze_row(*row) for row in rows]
+
+
+def load_dischi():
+    """Immagini di dischi (ISO) trovate dalla scansione: (percorso, libreria, dimensione)."""
+    con = sqlite3.connect(DB_PATH)
+    try:
+        return con.execute("SELECT path, library, size FROM dischi ORDER BY path").fetchall()
+    except sqlite3.OperationalError:  # inventario di una versione precedente, non ancora riletto
+        return []
+    finally:
+        con.close()

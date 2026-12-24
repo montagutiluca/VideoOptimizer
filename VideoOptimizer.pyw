@@ -21,7 +21,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-VERSION = "1.3.0"
+VERSION = "1.5.0"
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import settings  # noqa: E402  (config.json personale, creato da config.example.json)
@@ -758,6 +758,8 @@ FILTERS = (("tutti", "Tutti"), ("ricod", "Ricodifica"), ("remux", "Remux e copie
 # scelte salvate in italiano (chiave) e mostrate nella lingua attiva
 CONTENT_CHOICES = (("auto", "Automatico (dal percorso)"), ("animation", "Animazione"), ("live", "Live action"))
 EFFICIENT_CHOICES = (("remux", "Remux in MKV"), ("copy", "Copia così com'è"), ("skip", "Salta"))
+BROWSER_TEXT = {"pronto": "✓ Pronto", "audio o contenitore": "→ Audio o contenitore", "da ricodificare": "✕ Da ricodificare",
+                "da gestire a mano": "? A mano"}
 CATEGORY_GROUP = {"da ricodificare": "ricod", "remux in MKV": "remux", "già a posto": "altri",
                   "già ottimizzato": "altri", "errore lettura": "err"}
 
@@ -814,7 +816,7 @@ def key_of(choices, shown):
 class ConvertTab(ttk.Frame):
     NAME = "convert"
     STEP_NAMES = ("Analizza origine", "Converti", "Verifica destinazione", "Sostituisci originali")
-    COLS = ("#", "File", "Analisi", "Stima", "Esito", "Encoder", "Originale", "Nuovo", "Risparmio", "Verifica", "Note")
+    COLS = ("#", "File", "Browser", "Analisi", "Stima", "Esito", "Encoder", "Originale", "Nuovo", "Risparmio", "Verifica", "Note")
 
     def __init__(self, master, app, settings):
         super().__init__(master, padding=(14, 12))
@@ -849,13 +851,13 @@ class ConvertTab(ttk.Frame):
         ttk.Label(form, text=tr("Contenuto"), style="CardMuted.TLabel").grid(row=2, column=0, sticky="w", pady=(6, 3))
         row = ttk.Frame(form, style="Card.TFrame", borderwidth=0)
         row.grid(row=2, column=1, columnspan=4, sticky="we", pady=(6, 3))
-        ttk.Combobox(row, textvariable=self.content, state="readonly", width=24,
-                     values=[tr(v) for _, v in CONTENT_CHOICES]).pack(side="left")
-        ttk.Label(row, text=tr("File già efficienti"), style="CardMuted.TLabel").pack(side="left", padx=(20, 8))
-        ttk.Combobox(row, textvariable=self.efficient, state="readonly", width=18,
-                     values=[tr(v) for _, v in EFFICIENT_CHOICES]).pack(side="left")
         self.b_adv = ttk.Button(row, style="Link.TButton", command=self.toggle_advanced)
-        self.b_adv.pack(side="right")
+        self.b_adv.pack(side="right")  # per primo: con la finestra stretta resta intero
+        ttk.Combobox(row, textvariable=self.content, state="readonly", width=22,
+                     values=[tr(v) for _, v in CONTENT_CHOICES]).pack(side="left")
+        ttk.Label(row, text=tr("File già efficienti"), style="CardMuted.TLabel").pack(side="left", padx=(12, 6))
+        ttk.Combobox(row, textvariable=self.efficient, state="readonly", width=15,
+                     values=[tr(v) for _, v in EFFICIENT_CHOICES]).pack(side="left")
 
         self.adv = ttk.Frame(form, style="Card.TFrame", borderwidth=0)
         checks = ttk.Frame(self.adv, style="Card.TFrame", borderwidth=0)
@@ -882,7 +884,10 @@ class ConvertTab(ttk.Frame):
         self.b_main.pack(side="left")
         self.b_stop = ttk.Button(bar, text=tr("Ferma dopo i file in corso"), command=lambda: (STATE / "convert.stop").touch())
         self.b_kill = ttk.Button(bar, text=tr("Interrompi subito"), command=self.kill)
-        ttk.Button(bar, text=tr("Apri destinazione"), command=self.open_dst).pack(side="left", padx=(8, 0))
+        self.b_dst = ttk.Button(bar, text=tr("Apri destinazione"), command=self.open_dst)
+        self.b_dst.pack(side="left", padx=(8, 0))
+        self.b_sub = ttk.Button(bar, command=self.subtitles)  # compare se l'analisi trova sottotitoli senza lingua
+        self._sub_key = None
         self.b_replace = ttk.Button(bar, text=tr("Sostituisci originali…"), style="Danger.TButton", command=self.replace)
         self.b_replace.pack(side="right")
         self._stop_shown = False
@@ -911,7 +916,7 @@ class ConvertTab(ttk.Frame):
             b.pack(side="left", padx=(0, 6))
             self.chips[key] = (b, tr(label))
         ttk.Frame(chips, width=12).pack(side="left")
-        self.table = FileTable(self, self.COLS, (40, 245, 115, 70, 115, 100, 75, 70, 88, 85, 230),
+        self.table = FileTable(self, self.COLS, (40, 225, 140, 115, 70, 115, 100, 75, 70, 88, 85, 230),
                                {c: "e" for c in ("#", "Stima", "Originale", "Nuovo", "Risparmio")},
                                stretch={"File", "Note"}, bar=chips)
         self.table.pack(fill="both", expand=True)
@@ -948,6 +953,31 @@ class ConvertTab(ttk.Frame):
         if self.dst.get() and Path(self.dst.get()).exists():
             os.startfile(self.dst.get())
 
+    def subtitles(self):
+        import ciclo
+        import sottotitoli
+        an = ciclo.carica()
+
+        def salvato():
+            self._sub_key = None
+            consegna_elenco()
+            self.refresh()
+        SubtitleDialog(self, lambda: sottotitoli.da_analisi(an), salvato)
+
+    def _refresh_subs(self, an, ok):
+        key = (an.get("src"), an.get("scanned_at")) if ok else ()
+        if key == self._sub_key:
+            return
+        self._sub_key = key
+        import sottotitoli
+        tracce = sottotitoli.da_analisi(an) if ok else []
+        if tracce:
+            n = sum(1 for t in tracce if not t["lingua"])
+            self.b_sub["text"] = tr("Lingua sottotitoli… ({n})", n=n) if n else tr("Lingua sottotitoli…")
+            self.b_sub.pack(side="left", padx=(8, 0), after=self.b_dst)
+        else:
+            self.b_sub.pack_forget()
+
     def save_settings(self):
         self.settings.update(src=self.src.get(), dst=self.dst.get(), recursive=self.recursive.get(), extras=self.extras.get(),
                              fullvmaf=self.fullvmaf.get(),
@@ -959,6 +989,10 @@ class ConvertTab(ttk.Frame):
 
     def content_mode(self):
         return key_of(CONTENT_CHOICES, self.content.get())
+
+    def analysis_ok(self, an):
+        """L'analisi vale per la cartella scelta, se fatta con le regole di oggi."""
+        return is_current(an) and same_path(an.get("src"), self.src.get().strip())
 
     def analyze_src(self):
         src = self.src.get().strip()
@@ -977,7 +1011,7 @@ class ConvertTab(ttk.Frame):
             messagebox.showerror(tr("Cartella di destinazione"), tr("La cartella di destinazione non esiste ancora: prima converti."))
             return
         an = ciclo.carica()
-        if not same_path(an.get("src"), self.src.get().strip()):
+        if not self.analysis_ok(an):
             # analisi assente o di un'altra cartella: si rilegge prima l'origine (i file sono ancora gli originali)
             if not messagebox.askyesno(tr("Analisi"), tr("Per verificare serve l'analisi dell'origine attuale. La eseguo ora insieme alla verifica?")):
                 return
@@ -996,7 +1030,7 @@ class ConvertTab(ttk.Frame):
         import ciclo
         an = ciclo.carica()
         todo = ciclo.da_sostituire(an)
-        if not (an.get("verify_ok") and todo and same_path(an.get("src"), self.src.get().strip())
+        if not (an.get("verify_ok") and todo and self.analysis_ok(an)
                 and same_path(an.get("dst"), self.dst.get().strip())):
             messagebox.showinfo(tr("Sostituisci originali"), tr("Si attiva dopo una verifica della destinazione senza errori."))
             return
@@ -1052,8 +1086,9 @@ class ConvertTab(ttk.Frame):
     def _steps_state(self, st, an, running, busy):
         """Stato dei 4 passaggi e passaggio successivo per le cartelle scelte."""
         src, dst = self.src.get().strip(), self.dst.get().strip()
-        a_ok = bool(an) and same_path(an.get("src"), src)
-        conv_rel = bool(st) and same_path(st.get("src"), src) and same_path(st.get("dst"), dst)
+        a_ok = self.analysis_ok(an)
+        conv_rel = (bool(st) and same_path(st.get("src"), src) and same_path(st.get("dst"), dst)
+                    and (running or is_current(st)))
         conv_done = (conv_rel and not running and st.get("state") in ("completato", "fermato", "interrotto")
                      and (not a_ok or (st.get("started") or 0) >= (an.get("scanned_at") or 0) - 5))
         ver = a_ok and an.get("verified_at") and same_path(an.get("dst"), dst) and conv_done
@@ -1136,8 +1171,9 @@ class ConvertTab(ttk.Frame):
         self.b_stop["state"] = "disabled" if stopping else "normal"
 
         # quali dati valgono per la cartella scelta: analisi dell'origine e conversione successiva
-        a_ok = bool(an) and same_path(an.get("src"), src)
-        use_conv = bool(st) and same_path(st.get("src"), src) and (
+        a_ok = self.analysis_ok(an)
+        self._refresh_subs(an, a_ok)
+        use_conv = bool(st) and same_path(st.get("src"), src) and (running or is_current(st)) and (
             running or not a_ok or (st.get("started") or 0) >= (an.get("scanned_at") or 0) - 5)
         a_files = {x["rel"]: x for x in an.get("files", [])} if a_ok else {}
         c_files = {f["name"]: f for f in st.get("files", [])} if use_conv else {}
@@ -1235,10 +1271,12 @@ class ConvertTab(ttk.Frame):
                 note = tx(c["detail"])
             elif a:
                 note = f"{a['codec']} {a['res']} · {a['kbps']} kbps" if a.get("codec") else (a.get("error") or "")[:120]
+                if a.get("lingue_mute"):
+                    note += " · " + tr("audio web da aggiungere: {l}", l=", ".join(a["lingue_mute"]))
             else:
                 note = ""
             est = a.get("est_saving") if a else 0
-            vals = (i, nm, tx(a.get("category", "")) if a else "", size(est) if est else "", esito(c) if c else "",
+            vals = (i, nm, tr(BROWSER_TEXT.get(a.get("browser"), "")) if a else "", tx(a.get("category", "")) if a else "", size(est) if est else "", esito(c) if c else "",
                     enc, size(orig), size(new), pct(new, orig), check_text(chk), note)
             if g == "err":
                 tag = "errore"
@@ -1256,6 +1294,11 @@ class ConvertTab(ttk.Frame):
         self.table.update_rows(rows)
         if running and flt == "tutti" and not self.table.sort_col:
             self.table.see_tag("in corso")
+
+
+def is_current(d):
+    import ciclo
+    return ciclo.attuale(d)
 
 
 def ciclo_da_sostituire(an):
@@ -1314,6 +1357,153 @@ class PathDialog(tk.Toplevel):
         self.destroy()
 
 
+class SubtitleDialog(tk.Toplevel):
+    """Lingua delle tracce di sottotitoli che non la dicono: si scelgono le righe, poi la lingua. I video non si toccano."""
+
+    COLS = ("File", "Traccia", "Formato", "Titolo nel file", "Lingua")
+
+    def __init__(self, master, leggi, salvato=None):
+        super().__init__(master, background=C["bg"])
+        import sottotitoli
+        self.sub, self.leggi, self.salvato = sottotitoli, leggi, salvato
+        self.cambiato = False
+        self.lettura = 0         # la lettura in corso: una risposta vecchia non copre quella nuova
+        self.esito = queue.Queue()
+        self.title(tr("Lingua dei sottotitoli"))
+        dark_titlebar(self, C["bg"] == THEMES["dark"]["bg"])
+        self.transient(master.winfo_toplevel())
+        self.geometry("980x620")
+        self.minsize(760, 440)
+        f = ttk.Frame(self, padding=(14, 12))
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=tr("Queste tracce non dicono la lingua. Scegli una o più righe (Ctrl o Maiusc, Ctrl+A per tutte) e indica quale è."),
+                  wraplength=940).pack(anchor="w")
+        ttk.Label(f, text=tr("I video restano come sono: la lingua arriva subito all'app e finisce nel file nuovo quando lo converti."),
+                  style="Muted.TLabel", wraplength=940).pack(anchor="w", pady=(2, 8))
+        top = ttk.Frame(f)
+        top.pack(fill="x", pady=(0, 6))
+        self.solo = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text=tr("Mostra solo quelle da indicare"), variable=self.solo, command=self.mostra).pack(side="left")
+        self.conta = ttk.Label(top, text="", style="Muted.TLabel")
+        self.conta.pack(side="right")
+
+        # in basso per primi: con la finestra bassa si accorcia l'elenco, non i comandi
+        giu = ttk.Frame(f)
+        giu.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Label(giu, text=tr("Lingua:")).pack(side="left", padx=(0, 6))
+        self.nomi = {tr(n): k for k, n in sottotitoli.LINGUE}
+        self.scelta = ttk.Combobox(giu, state="readonly", values=list(self.nomi), width=16)
+        self.scelta.current(0)
+        self.scelta.pack(side="left")
+        ttk.Button(giu, text=tr("Assegna alle righe scelte"), style="Primary.TButton",
+                   command=lambda: self.assegna(self.nomi[self.scelta.get()])).pack(side="left", padx=(8, 0))
+        ttk.Button(giu, text=tr("Togli la lingua"), command=lambda: self.assegna("")).pack(side="left", padx=(8, 0))
+        ttk.Button(giu, text=tr("Chiudi"), command=self.chiudi).pack(side="right")
+        self.anteprima = tk.Text(f, height=5, state="disabled", wrap="word", background=C["card"], foreground=C["text"], relief="flat",
+                                 borderwidth=0, highlightthickness=1, highlightbackground=C["border"], font=FONT, padx=8, pady=6)
+        self.anteprima.pack(side="bottom", fill="x")
+        riga = ttk.Frame(f)
+        riga.pack(side="bottom", fill="x", pady=(8, 4))
+        ttk.Button(riga, text=tr("Leggi le prime battute"), command=self.righe).pack(side="left")
+        ttk.Label(riga, text=tr("Per riconoscere la lingua della riga scelta."), style="Muted.TLabel").pack(side="left", padx=(8, 0))
+
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(box, columns=self.COLS, show="headings", selectmode="extended")
+        for c, w in zip(self.COLS, (480, 70, 90, 170, 110)):
+            self.tree.heading(c, text=tr(c))
+            self.tree.column(c, width=w, stretch=c == "File")
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Control-a>", lambda e: (self.tree.selection_set(self.tree.get_children()), "break")[1])
+        self.bind("<Escape>", lambda e: self.chiudi())
+        self.protocol("WM_DELETE_WINDOW", self.chiudi)
+        self.tracce = leggi()
+        self.mostra()
+        self.grab_set()
+        self.tree.focus_set()
+
+    def scrivi(self, testo):
+        self.anteprima.configure(state="normal")
+        self.anteprima.delete("1.0", "end")
+        self.anteprima.insert("end", testo)
+        self.anteprima.configure(state="disabled")
+
+    def mostra(self):
+        self.tree.delete(*self.tree.get_children())
+        nomi = {k: tr(n) for k, n in self.sub.LINGUE}
+        for k, t in enumerate(self.tracce):
+            if not (self.solo.get() and t["lingua"]):
+                p = Path(t["percorso"])
+                self.tree.insert("", "end", iid=str(k), values=(f"{p.parent.name}  ›  {p.name}", t["indice"] + 1, t["codec"], t["titolo"],
+                                                                nomi.get(t["lingua"], t["lingua"]) or tr("non indicata")))
+        n = sum(1 for t in self.tracce if not t["lingua"])
+        self.conta["text"] = tr("{n} da indicare su {t}", n=n, t=len(self.tracce)) if self.tracce else tr("Tutte le tracce dicono la lingua.")
+
+    def scelte(self):
+        return [self.tracce[int(i)] for i in self.tree.selection()]
+
+    def assegna(self, lingua):
+        t = self.scelte()
+        if not t:
+            messagebox.showinfo(tr("Lingua dei sottotitoli"), tr("Scegli prima almeno una riga."), parent=self)
+            return
+        try:
+            self.sub.indica(t, lingua)
+        except OSError as e:
+            messagebox.showerror(tr("Lingua dei sottotitoli"), messaggio(e), parent=self)
+            return
+        self.cambiato = True
+        self.tracce = self.leggi()
+        self.mostra()
+
+    def righe(self):
+        t = self.scelte()
+        if len(t) != 1:
+            messagebox.showinfo(tr("Lingua dei sottotitoli"), tr("Scegli una sola riga."), parent=self)
+            return
+        self.lettura += 1
+        mia = self.lettura
+        self.scrivi(tr("Leggo il file…"))
+
+        def leggi():
+            try:
+                self.esito.put((mia, "\n".join(self.sub.prime_righe(t[0]["percorso"], t[0]["indice"]))))
+            except Exception as e:
+                self.esito.put((mia, messaggio(e)))
+        threading.Thread(target=leggi, daemon=True).start()
+        self.after(150, self.aspetta)
+
+    def aspetta(self):
+        if not self.winfo_exists():
+            return
+        try:
+            mia, testo = self.esito.get_nowait()
+        except queue.Empty:
+            self.after(150, self.aspetta)
+            return
+        if mia == self.lettura:
+            self.scrivi(testo or tr("Nessun testo nei primi dieci minuti, oppure sottotitoli fatti di immagini."))
+
+    def chiudi(self):
+        self.destroy()
+        if self.cambiato and self.salvato:
+            self.salvato()
+
+
+def consegna_elenco():
+    """L'app riceve subito le lingue indicate, senza rifare la scansione."""
+    def corpo():
+        import contextlib
+        import io
+        import elenco_app
+        with contextlib.redirect_stdout(io.StringIO()):
+            elenco_app.main()
+    threading.Thread(target=corpo, daemon=True).start()
+
+
 class ArchiveTab(ttk.Frame):
     NAME = "archivio"
 
@@ -1349,6 +1539,10 @@ class ArchiveTab(ttk.Frame):
         self.b_scan.pack(side="left")
         ttk.Button(bar, text=tr("Apri report archivio"), command=lambda: os.startfile(ROOT / "report.html")).pack(side="left", padx=6)
         ttk.Button(bar, text=tr("Apri lista SD (Excel)"), command=lambda: os.startfile(ROOT / "data" / "lista_SD.xlsx")).pack(side="left")
+        ttk.Button(bar, text=tr("Apri elenco browser (Excel)"), command=self.open_browser_list).pack(side="left", padx=6)
+        self.b_sub = ttk.Button(bar, text=tr("Lingua sottotitoli…"), command=self.subtitles)
+        self.b_sub.pack(side="left")
+        self.n_sub = 0
         ttk.Button(bar, text=tr("Apri cartella del progetto"), command=lambda: os.startfile(ROOT)).pack(side="right")
         self.report_lbl = ttk.Label(self, text="", style="Muted.TLabel")
         self.report_lbl.pack(anchor="w", pady=(6, 0))
@@ -1357,6 +1551,21 @@ class ArchiveTab(ttk.Frame):
                            highlightthickness=1, highlightbackground=C["border"], highlightcolor=C["border"],
                            padx=8, pady=6)
         self.log.pack(fill="both", expand=True, pady=(6, 0))
+
+    def subtitles(self):
+        import sottotitoli
+
+        def salvato():
+            self._info_at = 0
+            consegna_elenco()
+        SubtitleDialog(self, sottotitoli.da_inventario, salvato)
+
+    def open_browser_list(self):
+        f = ROOT / "data" / "browser.csv"
+        if f.exists():
+            os.startfile(f)
+        else:
+            messagebox.showinfo(tr("Apri elenco browser (Excel)"), tr("L'elenco si crea con «Aggiorna scansione e report»."))
 
     # --- configurazione
     @staticmethod
@@ -1462,6 +1671,11 @@ class ArchiveTab(ttk.Frame):
             n, b = counts.get(lib["path"], (0, 0))
             info[lib["path"]] = (os.path.isdir(lib["path"]), n, b)
         self.info = info
+        try:
+            import sottotitoli
+            self.n_sub = sum(1 for t in sottotitoli.da_inventario() if not t["lingua"])
+        except Exception:
+            self.n_sub = 0
         self._info_busy = False
 
     def refresh(self):
@@ -1470,6 +1684,7 @@ class ArchiveTab(ttk.Frame):
             self.request_update(self.pending)
             running = True
         self.b_scan["state"] = "disabled" if running else "normal"
+        self.b_sub["text"] = tr("Lingua sottotitoli… ({n})", n=self.n_sub) if self.n_sub else tr("Lingua sottotitoli…")
         libs = self.load_cfg()["libraries"]
         if not self._info_busy and time.time() - self._info_at > (5 if running else 60):
             self._info_busy, self._info_at = True, time.time()
