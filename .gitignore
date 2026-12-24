@@ -52,3 +52,6 @@ docs/CONTESTO.md
 
 # --- Dati demo generati per gli screenshot
 demo/
+
+# --- Note di lavoro interne (specifiche e piani), non fanno parte del programma
+docs/superpowers/
