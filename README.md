@@ -35,7 +35,7 @@ Built for people who keep their videos on a NAS and watch them on a TV through d
 ## Getting started
 
 ```powershell
-git clone https://github.com/Holycleric/VideoOptimizer.git
+git clone https://github.com/montagutiluca/VideoOptimizer.git
 cd VideoOptimizer
 pip install -r requirements.txt
 pythonw VideoOptimizer.pyw
@@ -43,7 +43,7 @@ pythonw VideoOptimizer.pyw
 
 On first launch `config.json` is created from `config.example.json`. Add your archive folders from the **Archive** tab: `config.json` stays on your PC and is ignored by git.
 
-If you use [Anime List Manager](https://github.com/Holycleric/AnimeListManager), set `cartella_app` in `config.json` to its data folder: every archive update hands it browser issues and track languages (`elenco_app.py`).
+If you use [Anime List Manager](https://github.com/montagutiluca/AnimeListManager), set `cartella_app` in `config.json` to its data folder: every archive update hands it browser issues and track languages (`elenco_app.py`).
 
 ## Workflow
 

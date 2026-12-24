@@ -33,7 +33,7 @@ Pensato per chi tiene i video su un NAS e li guarda su una TV in riproduzione di
 ## Avvio
 
 ```powershell
-git clone https://github.com/Holycleric/VideoOptimizer.git
+git clone https://github.com/montagutiluca/VideoOptimizer.git
 cd VideoOptimizer
 pip install -r requirements.txt
 pythonw VideoOptimizer.pyw
@@ -83,7 +83,7 @@ Con 4 codifiche NVENC p5 in parallelo e decodifica sulla GPU: circa 1.300 fps in
 | `ciclo.py` | Analisi dell'origine, verifica, sostituzione degli originali |
 | `percorsi.py` | Percorsi oltre 260 caratteri e nomi di file particolari |
 | `lista_browser.py` | Elenco dei file non adatti al browser (`data/browser.csv`) |
-| `elenco_app.py` | Consegna ad [Anime List Manager](https://github.com/Holycleric/AnimeListManager) i problemi nel browser e le lingue delle tracce: in `config.json` si indica la cartella dei dati dell'app in `cartella_app` |
+| `elenco_app.py` | Consegna ad [Anime List Manager](https://github.com/montagutiluca/AnimeListManager) i problemi nel browser e le lingue delle tracce: in `config.json` si indica la cartella dei dati dell'app in `cartella_app` |
 | `tests/` | Test: `python -m unittest discover tests` |
 | `registro.py` | Registro delle conversioni (`registro_conversioni.csv`) |
 | `analyze.py` | Regole di compatibilità, modello di stima, azioni |
