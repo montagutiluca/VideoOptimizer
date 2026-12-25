@@ -1,6 +1,6 @@
 # VideoOptimizer: regole e decisioni di progetto
 
-Questo documento spiega **come ragiona il programma**: formato di destinazione, controllo della qualità, regole di analisi, modello di stima, sicurezza degli originali e scelte di progetto. Le istruzioni d'uso sono nel [README](../README.it.md).
+Questo documento spiega **come ragiona il programma**: formato di destinazione, controllo della qualità, regole di analisi, modello di stima, sicurezza degli originali e scelte di progetto. Le istruzioni d'uso sono nel [README](../README.md).
 
 ---
 

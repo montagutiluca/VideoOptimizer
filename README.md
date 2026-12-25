@@ -1,40 +1,38 @@
-﻿# VideoOptimizer
+# VideoOptimizer
 
-**English** · [Italiano](README.it.md)
+**Italiano** · [English](README.en.md)
 
-Converts a mixed video archive into a single format, **HEVC Main 10 in MKV**, using an NVIDIA GPU (NVENC) and Intel integrated graphics (Quick Sync), **with no visible quality loss**: for each file it looks for the strongest compression that keeps a **VMAF score ≥ 95**.
+Converte un archivio video eterogeneo in un formato unico, **HEVC Main 10 in MKV**, sfruttando la GPU NVIDIA (NVENC) e la GPU integrata Intel (Quick Sync), **senza perdita di qualità visibile**: per ogni file cerca la compressione più alta che mantiene un punteggio **VMAF ≥ 95**.
 
-Built for people who keep their videos on a NAS and watch them on a TV through direct play: the output plays without transcoding, and originals are replaced only after a check, going to the Recycle Bin.
+Pensato per chi tiene i video su un NAS e li guarda su una TV in riproduzione diretta: i file prodotti sono compatibili senza transcodifica, gli originali vengono sostituiti solo dopo una verifica e finiscono nel Cestino.
 
-> The user interface is in English and Italian (flag switch at the top right). The technical documentation is in Italian.
+![Tema chiaro e scuro](docs/screenshots/tema-chiaro-scuro.gif)
 
-![Light and dark theme](docs/screenshots/tema-chiaro-scuro.gif)
+## Cosa fa
 
-## Features
+- **Analisi** di una cartella o dell'intero archivio: compatibilità con la TV, risparmio stimato, azione consigliata per ogni file.
+- **Conversione da A a B** con più codifiche in parallelo (fino a 4 NVENC + 1 Quick Sync) e decodifica sulla GPU. La cartella di origine viene solo letta.
+- **Qualità misurata**: 3 spezzoni per file, ricerca binaria del parametro di qualità con VMAF; se la codifica di un file già compatibile non fa risparmiare almeno il 10%, il file viene solo rimuxato in MKV.
+- **Controllo completo della qualità**: ogni file ricodificato si misura dall'inizio alla fine. Se una scena scende sotto il limite il file si rifà una volta con una qualità più alta; se non basta ancora, l'originale non si sostituisce finché non hai confrontato i due file e accettato quello nuovo.
+- **Data di creazione originale** conservata nei metadati del file convertito.
+- **Audio degli anime per il browser**: nelle cartelle di anime e cartoni AC-3, E-AC-3 e DTS diventano AAC stereo, perché nel browser resterebbero muti.
+- **Prima la compatibilità, poi il peso**: ogni file deve andare bene per la TV e per il browser. I video che uno dei due non legge (DivX, MPEG-2, WMV, H.264 a 10 bit) si ricodificano sempre, anche se il file non diventa più leggero; film e serie con audio AC-3 o DTS ricevono una traccia AAC stereo davanti all'originale. Se il file ha più lingue, ognuna riceve la sua, così nel browser si può scegliere. La colonna **Browser** e `data/browser.csv` elencano che cosa manca.
+- **Lingua dei sottotitoli**: quando un file non la dichiara la scansione lo segnala, e **Lingua sottotitoli…** permette di indicarla guardando le prime righe. Il file resta com'è: la lingua si scrive nell'MKV alla conversione.
+- **Verifica** dei file prodotti (leggibilità e durata) e **sostituzione degli originali**, che vanno nel Cestino.
+- **Archivio**: scansione incrementale delle librerie, report HTML, lista Excel dei video a bassa risoluzione da sostituire.
+- **Registro** delle conversioni (spazio risparmiato, tempi, esiti) apribile in Excel.
+- **Una sola tabella per tutto il ciclo**: analisi, esito della conversione e verifica di ogni file affiancati. Clic sull'intestazione di una colonna per ordinare, clic destro per filtrare per valore, come in Excel.
+- **Interfaccia in italiano e inglese**: si cambia con le bandiere in alto a destra.
+- **Tema chiaro e scuro**: pulsante sole/luna in alto a destra (o Ctrl+Maiusc+L). Finché non scegli, segue il tema delle app di Windows.
 
-- **Analysis** of a folder or of the whole archive: TV compatibility, estimated saving and a recommended action for every file.
-- **Conversion from A to B** with parallel encodes (up to 4 NVENC + 1 Quick Sync) and GPU decoding. The source folder is only read.
-- **Measured quality**: 3 clips per file and a binary search on the quality parameter with VMAF. If encoding doesn't save at least 10%, the file is only remuxed to MKV.
-- **Full quality check**: every re-encoded file is measured from start to finish. If a scene drops below the limit, the file is encoded once more at higher quality; if that is still not enough, its original is not replaced until you have compared the two and accepted it.
-- **Original creation date** kept in the metadata of the converted file.
-- **Browser-friendly audio for anime**: in anime and cartoon folders AC-3, E-AC-3 and DTS become stereo AAC, because browsers play them silently.
-- **Compatibility first, size second**: every file must suit both the TV and the browser. Videos that either cannot read (DivX, MPEG-2, WMV, 10-bit H.264) are always re-encoded, even when the file does not get smaller; movies and TV series with AC-3 or DTS audio get a stereo AAC track in front of the original one. If a file has several languages, each one gets its own, so you can choose in the browser. The **Browser** column and `data/browser.csv` list what is missing.
-- **Subtitle language**: the scan reports subtitle tracks that don't declare one, and **Subtitle language…** lets you set it after reading the first lines. The file itself is left alone: the language is written to the MKV when it is converted.
-- **Verification** of the output (readable, same duration) and **replacement of the originals**, which go to the Recycle Bin.
-- **Archive**: incremental library scan, HTML report, Excel list of low-resolution videos worth replacing.
-- **Conversion log** (space saved, time, results) that opens in Excel.
-- **One table for the whole cycle**: analysis, conversion result and verification of every file side by side. Click a column header to sort, right-click it to filter by value, as in Excel.
-- **English and Italian interface**: switch with the flags at the top right.
-- **Light and dark theme**: the sun/moon button at the top right (or Ctrl+Shift+L). It follows the Windows app theme until you pick one.
+## Requisiti
 
-## Requirements
+- Windows 10 o 11.
+- Python 3.11 o successivo (`winget install Python.Python.3.13`), con `pip install -r requirements.txt`.
+- FFmpeg con libvmaf, NVENC e Quick Sync, per esempio la build "full" di Gyan (`winget install Gyan.FFmpeg`). ffmpeg e ffprobe devono essere nel PATH, oppure si indica il percorso di ffprobe in `config.json`.
+- Una GPU NVIDIA con NVENC HEVC 10 bit (GeForce serie 10 o successive; il parallelo a 4 codifiche è stato misurato su una serie 50). Quick Sync è facoltativo.
 
-- Windows 10 or 11.
-- Python 3.11 or later (`winget install Python.Python.3.13`), plus `pip install -r requirements.txt`.
-- FFmpeg built with libvmaf, NVENC and Quick Sync, for example Gyan's "full" build (`winget install Gyan.FFmpeg`). ffmpeg and ffprobe must be on PATH, or set the ffprobe path in `config.json`.
-- An NVIDIA GPU with 10-bit HEVC NVENC (GeForce 10 series or later; 4 parallel encodes were measured on a 50 series). Quick Sync is optional.
-
-## Getting started
+## Avvio
 
 ```powershell
 git clone https://github.com/montagutiluca/VideoOptimizer.git
@@ -43,41 +41,60 @@ pip install -r requirements.txt
 pythonw VideoOptimizer.pyw
 ```
 
-On first launch `config.json` is created from `config.example.json`. Add your archive folders from the **Archive** tab: `config.json` stays on your PC and is ignored by git.
+Al primo avvio viene creato `config.json` a partire da `config.example.json`. I percorsi dell'archivio si aggiungono dalla scheda **Archivio**: `config.json` resta solo sul tuo PC e non va nel repository.
 
-If you use [Anime List Manager](https://github.com/montagutiluca/AnimeListManager), set `cartella_app` in `config.json` to its data folder: every archive update hands it browser issues and track languages (`elenco_app.py`).
+## Il ciclo su una cartella
 
-## Workflow
+In alto nella scheda **Converti** i quattro passaggi mostrano dove sei; il pulsante blu propone sempre il passo successivo.
 
-The **Convert** tab shows four steps at the top; the blue button always offers the next one.
+1. **Analizza origine**: legge ogni video con ffprobe e lo elenca nella tabella sotto (da ricodificare, remux, già a posto, già ottimizzato, errore) con il risparmio stimato.
+2. **Converti**: da A a B, con una colonna di avanzamento per ogni coda. Si può chiudere la finestra: la conversione continua e riaprendo la si ritrova.
+3. **Verifica destinazione**: ogni file prodotto deve essere leggibile e durare quanto l'originale.
+4. **Sostituisci originali…** (in rosso, con conferma): ogni file convertito prende il posto del suo originale, che va nel Cestino (su un NAS QNAP nel cestino di rete `@Recycle`, se attivo). Prima controlla che l'originale non sia cambiato.
 
-1. **Analyze source**: reads every video with ffprobe and lists it in the table below, with its category and estimated saving.
-2. **Convert**: from A to B, one progress column per encoder queue. You can close the window; the conversion keeps running.
-3. **Verify destination**: every output must be readable and as long as its original.
-4. **Replace originals…** (red, asks first): each converted file takes its original's place; the original goes to the Recycle Bin (on a QNAP NAS, the `@Recycle` network bin if enabled).
+Dopo la sostituzione l'origine viene riletta: i file convertiti portano l'etichetta `VIDEOOPTIMIZER` e non verranno più rielaborati.
 
-Converted files carry a `VIDEOOPTIMIZER` MKV tag, so they are never processed twice.
-
-| Conversion in progress | Column filter |
+| Conversione in corso | Filtro di colonna |
 |---|---|
-| ![Conversion in progress](docs/screenshots/converti-in-corso.png) | ![Column filter](docs/screenshots/filtro-colonna.png) |
+| ![Conversione in corso](docs/screenshots/converti-in-corso.png) | ![Filtro di colonna](docs/screenshots/filtro-colonna.png) |
 
-| Ready to replace (light) | Ready to replace (dark) |
+| Pronta la sostituzione (tema chiaro) | Pronta la sostituzione (tema scuro) |
 |---|---|
-| ![Light theme](docs/screenshots/tema-chiaro.png) | ![Dark theme](docs/screenshots/tema-scuro.png) |
+| ![Tema chiaro](docs/screenshots/tema-chiaro.png) | ![Tema scuro](docs/screenshots/tema-scuro.png) |
 
-| Log | Archive |
+| Registro | Archivio |
 |---|---|
-| ![Log](docs/screenshots/registro.png) | ![Archive](docs/screenshots/archivio.png) |
+| ![Registro](docs/screenshots/registro.png) | ![Archivio](docs/screenshots/archivio.png) |
 
-![Archive report](docs/screenshots/report.png)
+Il report HTML dell'archivio:
 
-## Measured performance
+![Report dell'archivio](docs/screenshots/report.png)
 
-With 4 parallel NVENC p5 encodes and GPU decoding: about 1,300 fps at 720p, 660 fps at 1080p and 175 fps at 4K. On a sample of 30 real files, files that needed re-encoding shrank by about 50%, with a mean full-file VMAF of 95.0.
+## Prestazioni misurate
 
-How it works in detail (quality search, analysis rules, estimate model, safety rules): [docs/PROGETTO.md](docs/PROGETTO.md) (Italian).
+Con 4 codifiche NVENC p5 in parallelo e decodifica sulla GPU: circa 1.300 fps in 720p, 660 fps in 1080p e 175 fps in 4K. Su un campione di 30 file reali il risparmio è stato di circa il 50% sui file da ricodificare, con VMAF medio 95,0 sul file intero.
 
-## License
+## File
+
+| File | Ruolo |
+|---|---|
+| `VideoOptimizer.pyw` | Interfaccia grafica |
+| `i18n.py` | Testi dell'interfaccia in inglese (l'italiano è nel codice) |
+| `core.py` | Motore: ffmpeg, VMAF, ricerca della qualità, codifica, remux |
+| `qualita.py` | Controllo completo: misura, scena peggiore, ricodifica, avvisi |
+| `convert.py` | Conversione da A a B in parallelo (processo separato) |
+| `ciclo.py` | Analisi dell'origine, verifica, sostituzione degli originali |
+| `percorsi.py` | Percorsi oltre 260 caratteri e nomi di file particolari |
+| `lista_browser.py` | Elenco dei file non adatti al browser (`data/browser.csv`) |
+| `elenco_app.py` | Consegna ad [Anime List Manager](https://github.com/montagutiluca/AnimeListManager) i problemi nel browser e le lingue delle tracce: in `config.json` si indica la cartella dei dati dell'app in `cartella_app` |
+| `tests/` | Test: `python -m unittest discover tests` |
+| `registro.py` | Registro delle conversioni (`registro_conversioni.csv`) |
+| `analyze.py` | Regole di compatibilità, modello di stima, azioni |
+| `scan_library.py`, `build_report.py`, `make_sd_list.py`, `aggiorna_archivio.py` | Scansione dell'archivio, report HTML, lista SD |
+| `settings.py`, `config.example.json` | Configurazione |
+| `docs/PROGETTO.md` | Regole e decisioni di progetto |
+| `docs/test_2026-12/` | Dati (anonimi) dei test di calibrazione |
+
+## Licenza
 
 [MIT](LICENSE)
